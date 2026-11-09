@@ -2,42 +2,47 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminAuth, getAdminDb } from '@/lib/firebase-admin';
-import { SESSION_COOKIE, SESSION_MAX_AGE_MS } from '@/lib/session';
+import { SESSION_COOKIE, SESSION_DEFAULT_MS, SESSION_REMEMBER_MS } from '@/lib/session';
 
 // Sign in: exchange a fresh Firebase ID token for an httpOnly session cookie.
 export async function POST(request: Request) {
-  const { idToken } = await request.json().catch(() => ({}));
+  const { idToken, remember = true } = await request.json().catch(() => ({}));
   if (typeof idToken !== 'string') {
     return NextResponse.json({ error: 'Missing idToken' }, { status: 400 });
   }
+  const expiresIn = remember ? SESSION_REMEMBER_MS : SESSION_DEFAULT_MS;
 
   const adminAuth = getAdminAuth();
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
-    const sessionCookie = await adminAuth.createSessionCookie(idToken, {
-      expiresIn: SESSION_MAX_AGE_MS,
-    });
+    const sessionCookie = await adminAuth.createSessionCookie(idToken, { expiresIn });
 
-    // Keep a profile document per user.
+    // Save the profile on first sign-in / sign-up; afterwards only track logins.
     const userRef = getAdminDb().collection('users').doc(decoded.uid);
-    const existing = await userRef.get();
-    await userRef.set(
-      {
-        email: decoded.email ?? null,
-        name: decoded.name ?? null,
-        photoURL: decoded.picture ?? null,
-        lastLoginAt: FieldValue.serverTimestamp(),
-        ...(existing.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
-      },
-      { merge: true }
-    );
+    await getAdminDb().runTransaction(async (tx) => {
+      const existing = await tx.get(userRef);
+      if (existing.exists) {
+        tx.update(userRef, { lastLoginAt: FieldValue.serverTimestamp() });
+      } else {
+        tx.set(userRef, {
+          uid: decoded.uid,
+          email: decoded.email ?? null,
+          name: decoded.name ?? null,
+          photoURL: decoded.picture ?? null,
+          provider: decoded.firebase.sign_in_provider, // 'google.com' or 'password'
+          createdAt: FieldValue.serverTimestamp(),
+          lastLoginAt: FieldValue.serverTimestamp(),
+        });
+      }
+    });
 
     (await cookies()).set(SESSION_COOKIE, sessionCookie, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: SESSION_MAX_AGE_MS / 1000,
+      // No maxAge = cookie is cleared when the browser closes.
+      ...(remember ? { maxAge: SESSION_REMEMBER_MS / 1000 } : {}),
     });
     return NextResponse.json({ ok: true });
   } catch (error) {

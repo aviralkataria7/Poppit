@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Poppit"><title>Poppit</title>
+  <defs><clipPath id="i-face"><circle cx="290" cy="236" r="124"/></clipPath>
+  <clipPath id="i-mouth"><path d="M262 248Q304 236 346 240Q342 310 302 312Q268 312 262 248Z"/></clipPath></defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M112 280H292A64 64 0 0 1 356 344V396A64 64 0 0 1 292 460H164L98 494L106 460A56 56 0 0 1 48 404V344A64 64 0 0 1 112 280Z" fill="#A98BFF" stroke="#20212A" stroke-width="20"/>
+    <path d="M100 428Q104 398 126 380M132 436Q136 412 154 398" fill="none" stroke="#20212A" stroke-width="12"/>
+    <g clip-path="url(#i-face)">
+      <rect x="160" y="100" width="260" height="270" fill="#F6A93B"/>
+      <circle cx="276" cy="220" r="120" fill="#FFCB69"/>
+    </g>
+    <circle cx="290" cy="236" r="124" fill="none" stroke="#20212A" stroke-width="20"/>
+    <ellipse cx="226" cy="166" rx="30" ry="15" transform="rotate(-38 226 166)" fill="#FFFFFF" opacity=".9"/>
+    <circle cx="198" cy="200" r="7" fill="#FFFFFF" opacity=".9"/>
+    <path d="M228 226Q248 198 268 226M312 218Q332 190 352 218" fill="none" stroke="#20212A" stroke-width="16"/>
+    <path d="M262 248Q304 236 346 240Q342 310 302 312Q268 312 262 248Z" fill="#20212A" stroke="#20212A" stroke-width="6"/>
+    <ellipse cx="308" cy="306" rx="28" ry="20" fill="#FF7777" clip-path="url(#i-mouth)"/>
+    <ellipse cx="182" cy="318" rx="25" ry="19" transform="rotate(-25 182 318)" fill="#20212A"/>
+    <path d="M400 224Q448 206 454 150" fill="none" stroke="#20212A" stroke-width="38"/>
+    <circle cx="456" cy="134" r="30" fill="#20212A"/>
+    <path d="M206 86L190 48" stroke="#FF7777" stroke-width="22"/>
+    <path d="M252 74L262 32" stroke="#A98BFF" stroke-width="22"/>
+    <path d="M304 82L340 56" stroke="#FFCB69" stroke-width="22"/>
+  </g>
+</svg>
