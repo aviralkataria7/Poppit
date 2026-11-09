@@ -35,3 +35,6 @@ next-env.d.ts
 
 # claude code local settings
 .claude/settings.local.json
+
+# macOS
+.DS_Store
