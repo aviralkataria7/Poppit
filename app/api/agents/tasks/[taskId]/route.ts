@@ -4,7 +4,8 @@ import { inngest } from '@/lib/inngest/client';
 import { getTask } from '@/lib/orchestration/store';
 import { rerunTask } from '@/lib/orchestration/service';
 import { TASK_USER_DONE_EVENT } from '@/lib/orchestration/types';
-import { getStreamUrl } from '@/lib/sandbox/manager';
+import { ensureSandbox, getStreamUrl } from '@/lib/sandbox/manager';
+import { browserCommand, tabFor } from '@/lib/sandbox/browser';
 import { acquireSandboxLock, releaseSandboxLock, type LockHolder } from '@/lib/sandbox/lock';
 
 // POST /api/agents/tasks/:taskId { action } — the user's side of a task.
@@ -49,6 +50,10 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/task
         return Response.json({ error: 'The campaign computer is in use by another agent. Try again in a minute.' }, { status: 409 });
       }
       const url = await getStreamUrl(task.campaignId, { viewOnly: false });
+      // Show the agent's own tab (where it left the login page) in the window the user sees.
+      await ensureSandbox(task.campaignId)
+        .then((sandbox) => browserCommand(sandbox, { action: 'focus', tab: tabFor(task.agentType, task.id) }))
+        .catch((error) => console.warn(`Couldn't bring the agent's tab to the front for task ${taskId}:`, error));
       return Response.json({ ok: true, url, reason: task.waitingFor?.reason ?? null, pageUrl: task.waitingFor?.url ?? null }, { headers: { 'Cache-Control': 'no-store' } });
     }
 

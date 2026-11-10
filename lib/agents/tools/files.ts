@@ -6,6 +6,7 @@ import { listDir, mimeFor, readBytes, readText, removePath, writeText } from '@/
 import { storageFolder, uploadFile } from '@/lib/storage/imagekit';
 import { ctxOf } from '../context';
 import { useSandbox } from '../sandbox-access';
+import { withUpdates } from '../guidance';
 
 // file_storage: the campaign's files. Everything lives under /campaign in the sandbox:
 //   /campaign/research  notes and findings     /campaign/assets  images and media
@@ -25,8 +26,13 @@ export const fileStorageTool = tool({
   parameters: params,
   execute: async (args, runContext) => {
     const ctx = ctxOf(runContext);
-    const sandbox = await useSandbox(ctx, args.action === 'upload' ? `Uploading ${path.posix.basename(args.path)}` : `${args.action === 'write' ? 'Saving' : 'Reading'} files`);
+    return withUpdates(ctx, await fileAction(ctx, args));
+  },
+});
+
+async function fileAction(ctx: ReturnType<typeof ctxOf>, args: z.infer<typeof params>): Promise<string> {
     try {
+      const sandbox = await useSandbox(ctx, args.action === 'upload' ? `Uploading ${path.posix.basename(args.path)}` : `${args.action === 'write' ? 'Saving' : 'Reading'} files`);
       switch (args.action) {
         case 'read':
           return await readText(sandbox, args.path);
@@ -51,5 +57,4 @@ export const fileStorageTool = tool({
     } catch (error) {
       return `File error: ${error instanceof Error ? error.message : String(error)}`;
     }
-  },
-});
+}

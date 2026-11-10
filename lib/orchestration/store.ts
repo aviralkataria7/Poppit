@@ -8,6 +8,9 @@ import { nextRunAfter } from './repeat';
 import type {
   Artifact,
   ArtifactDraft,
+  Draft,
+  ResearchItem,
+  Source,
   Plan,
   PlanStatus,
   PlanWithTasks,
@@ -37,6 +40,8 @@ const runsRef = (uid: string) => userDoc(uid).collection('taskRuns');
 const eventsRef = (uid: string) => userDoc(uid).collection('taskEvents');
 const artifactsRef = (uid: string) => userDoc(uid).collection('artifacts');
 const runStatesRef = (uid: string) => userDoc(uid).collection('taskRunStates');
+const draftsRef = (uid: string) => userDoc(uid).collection('drafts');
+const researchRef = (uid: string) => userDoc(uid).collection('research');
 
 const ms = (v: unknown): number => (v instanceof Timestamp ? v.toMillis() : 0);
 const msOrNull = (v: unknown): number | null => (v instanceof Timestamp ? v.toMillis() : null);
@@ -89,10 +94,15 @@ function toTask(doc: DocumentSnapshot<DocumentData>): Task {
     currentStep: d.currentStep ?? null,
     waitingFor: d.waitingFor ? { ...d.waitingFor, since: ms(d.waitingFor.since), expiresAt: ms(d.waitingFor.expiresAt) } : null,
     artifactIds: Array.isArray(d.artifactIds) ? d.artifactIds : [],
+    draftIds: Array.isArray(d.draftIds) ? d.draftIds : [],
+    researchIds: Array.isArray(d.researchIds) ? d.researchIds : [],
+    summary: d.summary ?? null,
     output: d.output ?? null,
     error: d.error ?? null,
     feedback: d.feedback ?? null,
     clarifications: Array.isArray(d.clarifications) ? d.clarifications : [],
+    notes: Array.isArray(d.notes) ? d.notes : [],
+    browsing: d.browsing === 'required' || d.browsing === 'off' ? d.browsing : 'auto',
     order: d.order ?? 0,
     createdAt: ms(d.createdAt),
   };
@@ -104,12 +114,59 @@ function toRun(doc: DocumentSnapshot<DocumentData>): TaskRun {
     id: doc.id,
     taskId: d.taskId,
     planId: d.planId,
+    campaignId: d.campaignId ?? null,
+    agentType: d.agentType ?? null,
+    title: d.title ?? '',
     status: d.status,
     scheduledAt: ms(d.scheduledAt),
     startedAt: ms(d.startedAt),
     finishedAt: msOrNull(d.finishedAt),
+    summary: d.summary ?? null,
     output: d.output ?? null,
+    data: d.data ?? null,
+    sources: Array.isArray(d.sources) ? d.sources : [],
+    artifactIds: Array.isArray(d.artifactIds) ? d.artifactIds : [],
+    draftIds: Array.isArray(d.draftIds) ? d.draftIds : [],
+    researchIds: Array.isArray(d.researchIds) ? d.researchIds : [],
     error: d.error ?? null,
+  };
+}
+
+function toDraft(doc: DocumentSnapshot<DocumentData>): Draft {
+  const d = doc.data() ?? {};
+  return {
+    id: doc.id,
+    campaignId: d.campaignId ?? null,
+    planId: d.planId ?? null,
+    taskId: d.taskId ?? null,
+    runId: d.runId ?? null,
+    platform: d.platform ?? 'other',
+    type: d.type ?? 'post',
+    title: d.title ?? '',
+    body: d.body ?? '',
+    hashtags: Array.isArray(d.hashtags) ? d.hashtags : [],
+    imageUrls: Array.isArray(d.imageUrls) ? d.imageUrls : [],
+    notes: d.notes ?? null,
+    status: d.status === 'discarded' ? 'discarded' : 'draft',
+    createdAt: ms(d.createdAt),
+  };
+}
+
+function toResearch(doc: DocumentSnapshot<DocumentData>): ResearchItem {
+  const d = doc.data() ?? {};
+  return {
+    id: doc.id,
+    campaignId: d.campaignId ?? null,
+    planId: d.planId ?? null,
+    taskId: d.taskId ?? null,
+    runId: d.runId ?? null,
+    title: d.title ?? '',
+    summary: d.summary ?? '',
+    findings: Array.isArray(d.findings) ? d.findings : [],
+    platform: d.platform ?? null,
+    sources: Array.isArray(d.sources) ? d.sources : [],
+    tags: Array.isArray(d.tags) ? d.tags : [],
+    createdAt: ms(d.createdAt),
   };
 }
 
@@ -197,6 +254,9 @@ export async function createPlan(
       currentStep: null,
       waitingFor: null,
       artifactIds: [],
+      draftIds: [],
+      researchIds: [],
+      summary: null,
       agentType: t.agentType,
       title: t.title,
       instructions: t.instructions,
@@ -214,6 +274,8 @@ export async function createPlan(
       error: null,
       feedback: null,
       clarifications: [],
+      notes: [],
+      browsing: t.browsing,
       order,
       createdAt: now,
     });
@@ -299,12 +361,16 @@ export async function listRecentPlans(uid: string, limit = 10): Promise<PlanWith
   // `in` queries take up to 30 values; `limit` is capped well below that. Sorted in memory, so
   // no composite indexes are needed.
   const ids = plans.map((p) => p.id);
-  const [taskSnap, runSnap, eventSnap, artifactSnap] = await Promise.all([
+  const [taskSnap, runSnap, eventSnap, artifactSnap, draftSnap, researchSnap] = await Promise.all([
     tasksRef(uid).where('planId', 'in', ids).get(),
     runsRef(uid).where('planId', 'in', ids).get(),
     eventsRef(uid).where('planId', 'in', ids).get(),
     artifactsRef(uid).where('planId', 'in', ids).get(),
+    draftsRef(uid).where('planId', 'in', ids).get(),
+    researchRef(uid).where('planId', 'in', ids).get(),
   ]);
+  const drafts = draftSnap.docs.map(toDraft).filter((d) => d.status !== 'discarded').sort((a, b) => a.createdAt - b.createdAt);
+  const research = researchSnap.docs.map(toResearch).sort((a, b) => a.createdAt - b.createdAt);
   const artifacts = artifactSnap.docs.map(toArtifact).sort((a, b) => a.createdAt - b.createdAt);
   const tasks = taskSnap.docs.map(toTask).sort((a, b) => a.order - b.order);
   const runs = runSnap.docs.map(toRun).sort((a, b) => b.startedAt - a.startedAt);
@@ -315,6 +381,8 @@ export async function listRecentPlans(uid: string, limit = 10): Promise<PlanWith
     runs: runs.filter((r) => r.planId === p.id),
     events: events.filter((e) => e.planId === p.id),
     artifacts: artifacts.filter((a) => a.planId === p.id),
+    drafts: drafts.filter((d) => d.planId === p.id),
+    research: research.filter((r) => r.planId === p.id),
   }));
 }
 
@@ -448,6 +516,9 @@ export async function claimRun(uid: string, taskId: string, runId: string): Prom
     tx.set(runsRef(uid).doc(runId), {
       taskId,
       planId: doc.get('planId'),
+      campaignId: doc.get('campaignId') ?? null,
+      agentType: doc.get('agentType') ?? doc.get('agentId') ?? null,
+      title: doc.get('title') ?? '',
       status: 'running',
       scheduledAt: doc.get('scheduledAt'),
       startedAt: now,
@@ -466,7 +537,16 @@ export async function isRunActive(uid: string, taskId: string, runId: string): P
 }
 
 export type RunOutcome =
-  | { kind: 'done'; output: string; artifactIds: string[] }
+  | {
+      kind: 'done';
+      output: string;
+      summary: string;
+      data: unknown;
+      sources: Source[];
+      artifactIds: string[];
+      draftIds: string[];
+      researchIds: string[];
+    }
   | { kind: 'needs_input'; question: string }
   | { kind: 'failed'; error: string }
   | { kind: 'expired'; error: string };
@@ -512,7 +592,10 @@ export async function completeRun(uid: string, taskId: string, runId: string, ou
       runCount,
       lastRunAt: now,
       output: outcome.output,
+      summary: outcome.summary,
       artifactIds: outcome.artifactIds,
+      draftIds: outcome.draftIds,
+      researchIds: outcome.researchIds,
       currentStep: null,
       waitingFor: null,
       error: null,
@@ -521,7 +604,23 @@ export async function completeRun(uid: string, taskId: string, runId: string, ou
       // A repeating task goes back to pending at its next occurrence; the cron picks it up then.
       ...(next !== null ? { scheduledAt: ts(next), nextRunAt: ts(next) } : { nextRunAt: null }),
     });
-    tx.set(runRef, { status: 'done', output: outcome.output, artifactIds: outcome.artifactIds, finishedAt: now }, { merge: true });
+    // The run record is the task's result, kept for later: summary, full output, structured data,
+    // sources, and links to the artifacts, drafts and research it produced.
+    tx.set(
+      runRef,
+      {
+        status: 'done',
+        summary: outcome.summary,
+        output: outcome.output,
+        data: outcome.data ?? null,
+        sources: outcome.sources,
+        artifactIds: outcome.artifactIds,
+        draftIds: outcome.draftIds,
+        researchIds: outcome.researchIds,
+        finishedAt: now,
+      },
+      { merge: true },
+    );
     return status;
   });
 }
@@ -544,6 +643,31 @@ export async function abandonRun(uid: string, taskId: string, runId: string, err
     tx.set(runsRef(uid).doc(runId), { status: 'failed', error, finishedAt: Timestamp.now() }, { merge: true });
     return 'failed';
   });
+}
+
+// ---------- information added by the user ----------
+
+/** Appends information from the user to a task (and optionally changes how it may browse). */
+export async function addTaskNote(uid: string, taskId: string, text: string, browsing?: Task['browsing'] | null): Promise<void> {
+  const ref = tasksRef(uid).doc(taskId);
+  await db().runTransaction(async (tx) => {
+    const doc = await tx.get(ref);
+    if (!doc.exists) throw new Error('No task with that id.');
+    const notes = [...(doc.get('notes') ?? []), { text, at: Date.now() }];
+    tx.update(ref, { notes, ...(browsing ? { browsing } : {}) });
+  });
+}
+
+/** The task's notes (for a running agent to pick up new ones). */
+export async function getTaskNotes(uid: string, taskId: string): Promise<{ notes: Task['notes']; browsing: Task['browsing'] }> {
+  const doc = await tasksRef(uid).doc(taskId).get();
+  return { notes: Array.isArray(doc.get('notes')) ? doc.get('notes') : [], browsing: doc.get('browsing') ?? 'auto' };
+}
+
+/** Whether any other task of the campaign is running right now (so the shared computer stays awake). */
+export async function otherTaskRunning(uid: string, campaignId: string, taskId: string): Promise<boolean> {
+  const snap = await tasksRef(uid).where('campaignId', '==', campaignId).where('status', '==', 'running').get();
+  return snap.docs.some((d) => d.id !== taskId);
 }
 
 // ---------- live progress and pausing for the user ----------
@@ -655,21 +779,6 @@ export async function getArtifacts(uid: string, ids: string[]): Promise<Artifact
   return snaps.filter((s) => s.exists).map(toArtifact);
 }
 
-/**
- * Gives a run back to the schedule without running it (e.g. the sandbox stayed busy): the task is
- * pending again at `retryAt`, under a new runId next time.
- */
-export async function releaseRun(uid: string, taskId: string, runId: string, retryAt: number): Promise<boolean> {
-  const ref = tasksRef(uid).doc(taskId);
-  return db().runTransaction(async (tx) => {
-    const doc = await tx.get(ref);
-    if (doc.get('runId') !== runId || doc.get('status') !== 'running') return false;
-    tx.update(ref, { status: 'pending', runId: null, scheduledAt: ts(retryAt), currentStep: null, startedAt: null });
-    tx.set(runsRef(uid).doc(runId), { status: 'cancelled', error: 'Rescheduled: the computer was busy', finishedAt: Timestamp.now() }, { merge: true });
-    return true;
-  });
-}
-
 /** Artifacts of a campaign not tied to a task (files saved when it ended), newest first. */
 export async function listCampaignArtifacts(uid: string, campaignId: string): Promise<Artifact[]> {
   const snap = await artifactsRef(uid).where('campaignId', '==', campaignId).get();
@@ -680,6 +789,82 @@ export async function listCampaignArtifacts(uid: string, campaignId: string): Pr
 export async function listCampaignTasks(uid: string, campaignId: string): Promise<Task[]> {
   const snap = await tasksRef(uid).where('campaignId', '==', campaignId).get();
   return snap.docs.map(toTask);
+}
+
+// ---------- drafts and research ----------
+
+type WorkRef = { campaignId: string | null; planId: string; taskId: string; runId: string };
+
+/** Saves a draft the Creator Agent wrote. */
+export async function saveDraft(uid: string, ref: WorkRef, draft: Pick<Draft, 'platform' | 'type' | 'title' | 'body' | 'hashtags' | 'imageUrls' | 'notes'>): Promise<string> {
+  const doc = await draftsRef(uid).add({ ...ref, ...draft, status: 'draft', createdAt: Timestamp.now() });
+  return doc.id;
+}
+
+/** Replaces a draft's content (the agent revised it in the same run). */
+export async function updateDraft(uid: string, id: string, draft: Pick<Draft, 'platform' | 'type' | 'title' | 'body' | 'hashtags' | 'imageUrls' | 'notes'>): Promise<void> {
+  await draftsRef(uid).doc(id).update({ ...draft, updatedAt: Timestamp.now() });
+}
+
+/** Saves findings the Research Agent gathered. */
+export async function saveResearch(uid: string, ref: WorkRef, item: Pick<ResearchItem, 'title' | 'summary' | 'findings' | 'platform' | 'sources' | 'tags'>): Promise<string> {
+  const doc = await researchRef(uid).add({ ...ref, ...item, createdAt: Timestamp.now() });
+  return doc.id;
+}
+
+/** The run's current drafts (all attempts), oldest first. */
+export async function listRunDraftIds(uid: string, runId: string): Promise<string[]> {
+  const snap = await draftsRef(uid).where('runId', '==', runId).get();
+  return snap.docs
+    .filter((d) => d.get('status') !== 'discarded')
+    .sort((a, b) => ms(a.get('createdAt')) - ms(b.get('createdAt')))
+    .map((d) => d.id);
+}
+
+/** Drafts from an earlier attempt of the same run (replaced by a revision) are marked discarded. */
+export async function discardOtherDrafts(uid: string, runId: string, keep: string[]): Promise<void> {
+  const snap = await draftsRef(uid).where('runId', '==', runId).get();
+  const stale = snap.docs.filter((d) => !keep.includes(d.id) && d.get('status') !== 'discarded');
+  if (stale.length === 0) return;
+  const batch = db().batch();
+  stale.forEach((d) => batch.update(d.ref, { status: 'discarded' }));
+  await batch.commit();
+}
+
+export async function getDrafts(uid: string, ids: string[]): Promise<Draft[]> {
+  if (ids.length === 0) return [];
+  const snaps = await db().getAll(...ids.map((id) => draftsRef(uid).doc(id)));
+  return snaps.filter((s) => s.exists).map(toDraft);
+}
+
+export async function getResearch(uid: string, ids: string[]): Promise<ResearchItem[]> {
+  if (ids.length === 0) return [];
+  const snaps = await db().getAll(...ids.map((id) => researchRef(uid).doc(id)));
+  return snaps.filter((s) => s.exists).map(toResearch);
+}
+
+// ---------- deleting ----------
+
+/**
+ * Deletes a plan and everything stored for it: tasks, task runs (results), activity, artifacts,
+ * drafts, research and saved run states. Chat messages are kept. Returns how many documents went.
+ */
+export async function deletePlanCascade(uid: string, planId: string): Promise<number> {
+  const byPlan = [tasksRef(uid), runsRef(uid), eventsRef(uid), artifactsRef(uid), draftsRef(uid), researchRef(uid)];
+  const snaps = await Promise.all(byPlan.map((ref) => ref.where('planId', '==', planId).get()));
+  const refs = snaps.flatMap((snap) => snap.docs.map((d) => d.ref));
+
+  // Saved run states (paused runs) are keyed by run id and have chunk subcollections.
+  const runIds = snaps[1].docs.map((d) => d.id);
+  await Promise.all(runIds.map((runId) => db().recursiveDelete(runStatesRef(uid).doc(runId))));
+
+  refs.push(plansRef(uid).doc(planId));
+  for (let i = 0; i < refs.length; i += 400) {
+    const batch = db().batch();
+    refs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+  return refs.length;
 }
 
 // ---------- events ----------

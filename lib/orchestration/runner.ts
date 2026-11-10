@@ -4,7 +4,7 @@ import { agentName, reviewDeliverable, summarizePlan } from '@/lib/ai/master-rev
 import type { AgentRunOutcome, AgentTaskContext } from '@/lib/agents/context';
 import { definitionOf } from '@/lib/agents/registry';
 import { resumeAgentTask, runAgentTask } from '@/lib/agents/run';
-import { LOCK_TTL_MS, releaseSandboxLock, renewSandboxLock, type LockHolder } from '@/lib/sandbox/lock';
+import { releaseSandboxLock, type LockHolder } from '@/lib/sandbox/lock';
 import { pauseSandbox } from '@/lib/sandbox/manager';
 import { queueDuePlanTasks } from './scheduler';
 import {
@@ -13,7 +13,11 @@ import {
   claimPlanSummary,
   completeRun,
   deleteRunState,
+  discardOtherDrafts,
   getArtifacts,
+  getDrafts,
+  listRunDraftIds,
+  saveDraft,
   getPlan,
   getPlanContext,
   getTask,
@@ -21,7 +25,7 @@ import {
   listPlanTasks,
   loadRunState,
   markWaitingForUser,
-  releaseRun,
+  otherTaskRunning,
   resumeFromWaiting,
   saveArtifacts,
   savePlanSummary,
@@ -29,7 +33,7 @@ import {
   transitionPlan,
   type RunOutcome,
 } from './store';
-import { MASTER_ID, hasRun, type ArtifactDraft, type SpecialistId, type Task, type TaskExecuteData, type TaskStatus, type WaitingFor } from './types';
+import { MASTER_ID, hasRun, type DraftType, type SocialPlatform, type Source, type SpecialistId, type Task, type TaskExecuteData, type TaskStatus, type WaitingFor } from './types';
 
 // The work of one task run, split into the steps the Inngest executor calls in the background
 // worker (lib/inngest/agent-tasks.ts). Each step is safe to retry: it re-reads what it needs, and
@@ -46,8 +50,10 @@ import { MASTER_ID, hasRun, type ArtifactDraft, type SpecialistId, type Task, ty
 export const USER_ACTION_TTL_MS = (Number(process.env.USER_ACTION_TTL_HOURS) || 24) * 3_600_000;
 
 export type Revision = { feedback: string; previousOutput: string };
+type DoneResult = Extract<AgentRunOutcome, { kind: 'done' }>;
+
 export type WorkResult =
-  | { kind: 'done'; output: string; summary: string; artifacts: ArtifactDraft[] }
+  | DoneResult
   | { kind: 'needs_input'; question: string }
   | { kind: 'waiting_for_user'; reason: string }
   | { kind: 'stale' };
@@ -72,20 +78,19 @@ export async function prepareRun(uid: string, taskId: string): Promise<RunInfo |
   return { agentType: task.agentType, campaignId: task.campaignId, usesSandbox };
 }
 
-/** The sandbox stayed busy: give the run back to the schedule a few minutes from now. */
-export async function postponeRun(uid: string, taskId: string, runId: string, delayMs: number): Promise<void> {
-  const task = await getTask(uid, taskId);
-  if (task && (await releaseRun(uid, taskId, runId, Date.now() + delayMs))) {
-    await statusEvent(uid, task, 'pending', 'The computer was busy; rescheduled');
-  }
-}
-
 /** Builds the context a specialist works with, including files handed over from its dependencies. */
-async function buildContext(uid: string, task: Task, runId: string): Promise<AgentTaskContext> {
+/** A revision the Master Agent asked for gets a shorter budget than a first run. */
+const REVISION_BUDGET_MS = 2 * 60_000;
+
+async function buildContext(uid: string, task: Task, runId: string, revision: boolean): Promise<AgentTaskContext> {
   const [ctx, tasks] = await Promise.all([getPlanContext(uid, task.planId), listPlanTasks(uid, task.planId)]);
   const finished = tasks.filter((t) => t.id !== task.id && hasRun(t));
   const dependencies = finished.filter((t) => task.dependsOn.includes(t.id));
-  const handoff = await getArtifacts(uid, dependencies.flatMap((d) => d.artifactIds));
+  const [handoff, handoffDrafts] = await Promise.all([
+    getArtifacts(uid, dependencies.flatMap((d) => d.artifactIds)),
+    getDrafts(uid, dependencies.flatMap((d) => d.draftIds)),
+  ]);
+  const budget = definitionOf(task.agentType).timeBudgetMs;
   return {
     uid,
     campaignId: task.campaignId,
@@ -100,25 +105,25 @@ async function buildContext(uid: string, task: Task, runId: string): Promise<Age
     task,
     finished,
     handoff,
+    handoffDrafts: handoffDrafts.filter((d) => d.status === 'draft'),
     usesSandbox: definitionOf(task.agentType).usesSandbox && Boolean(task.campaignId),
+    deadlineAt: Date.now() + (revision ? Math.min(budget, REVISION_BUDGET_MS) : budget),
+    pausedAt: null,
+    sources: [],
+    draftIds: [],
+    researchIds: [],
+    draftKeys: {},
+    browsing: task.browsing,
+    steps: 0,
+    // Notes already in the prompt don't need to be repeated.
+    notesSeen: task.notes.length,
+    notesCheckedAt: Date.now(),
     questions: 0,
     updates: 0,
     escalation: null,
     generated: [],
     result: null,
   };
-}
-
-/**
- * While an agent works, keep its sandbox lock alive even through long model calls. Returns a stop
- * function.
- */
-function keepLock(task: Task, runId: string, usesSandbox: boolean): () => void {
-  if (!usesSandbox || !task.campaignId) return () => {};
-  const campaignId = task.campaignId;
-  const holder = agentHolder({ taskId: task.id, runId, agentType: task.agentType });
-  const timer = setInterval(() => void renewSandboxLock(campaignId, holder).catch(() => {}), LOCK_TTL_MS / 3);
-  return () => clearInterval(timer);
 }
 
 /**
@@ -138,10 +143,8 @@ async function settle(uid: string, task: Task, runId: string, outcome: AgentRunO
   const now = Date.now();
   const waitingFor: WaitingFor = { ...outcome.waitingFor, since: now, expiresAt: now + USER_ACTION_TTL_MS };
   if (!(await markWaitingForUser(uid, task.id, runId, waitingFor))) return { kind: 'stale' };
-  if (task.campaignId) {
-    await releaseSandboxLock(task.campaignId, agentHolder({ taskId: task.id, runId, agentType: task.agentType }));
-    await pauseSandbox(task.campaignId);
-  }
+  // Pause the computer while it waits for the user, unless other agents are still using it.
+  if (task.campaignId && !(await otherTaskRunning(uid, task.campaignId, task.id))) await pauseSandbox(task.campaignId);
   await statusEvent(uid, task, 'waiting_for_user', `${agentName(task.agentType)} needs you: ${waitingFor.reason}`);
   await saveChatMessage(uid, MASTER_ID, {
     from: 'agent',
@@ -159,13 +162,8 @@ export async function doWork(uid: string, taskId: string, runId: string, revisio
   if (!task) return { kind: 'stale' };
   if (!revision) await statusEvent(uid, task, 'running', `${agentName(task.agentType)} started work`);
 
-  const ctx = await buildContext(uid, revision ? { ...task, feedback: revision.feedback, output: revision.previousOutput } : task, runId);
-  const stop = keepLock(task, runId, ctx.usesSandbox);
-  try {
-    return await settle(uid, task, runId, await runAgentTask(ctx));
-  } finally {
-    stop();
-  }
+  const ctx = await buildContext(uid, revision ? { ...task, feedback: revision.feedback, output: revision.previousOutput } : task, runId, !!revision);
+  return settle(uid, task, runId, await runAgentTask(ctx));
 }
 
 /** Continues a run the user unblocked ("Done"): loads its RunState and runs on. */
@@ -179,12 +177,7 @@ export async function resumeWork(uid: string, taskId: string, runId: string): Pr
   if (!state) throw new Error(`No saved run state for ${runId}.`);
   await statusEvent(uid, task, 'running', `${agentName(task.agentType)} is back at work`);
 
-  const stop = keepLock(task, runId, definitionOf(task.agentType).usesSandbox);
-  try {
-    return await settle(uid, task, runId, await resumeAgentTask(task.agentType, state));
-  } finally {
-    stop();
-  }
+  return settle(uid, task, runId, await resumeAgentTask(task.agentType, state));
 }
 
 /** The Master Agent reviews a deliverable. If the review itself fails, the work is accepted. */
@@ -212,7 +205,7 @@ export async function reviewWork(uid: string, taskId: string, output: string): P
 }
 
 export type FinishInput =
-  | { kind: 'done'; output: string; artifacts: ArtifactDraft[] }
+  | DoneResult
   | { kind: 'needs_input'; question: string }
   | { kind: 'failed'; error: string };
 
@@ -237,7 +230,27 @@ export async function finishRun(
       { campaignId: task.campaignId, planId: task.planId, taskId, runId, agentType: task.agentType },
       input.artifacts,
     );
-    outcome = { kind: 'done', output: input.output, artifactIds };
+    // A revision that saved new drafts replaces the first attempt's; one that saved none keeps them.
+    let draftIds = input.draftIds;
+    if (draftIds.length) await discardOtherDrafts(uid, runId, draftIds).catch((error) => console.warn('Discarding replaced drafts failed:', error));
+    else draftIds = await listRunDraftIds(uid, runId).catch(() => []);
+    // Creator content is always kept as a draft, even if the agent didn't save one itself.
+    if (task.agentType === 'creator' && draftIds.length === 0 && input.output.trim()) {
+      const id = await saveDraft(uid, { campaignId: task.campaignId, planId: task.planId, taskId, runId }, draftFromOutput(task, input.output, input.artifacts)).catch(
+        (error) => (console.warn('Saving the Creator output as a draft failed:', error), null),
+      );
+      if (id) draftIds = [id];
+    }
+    outcome = {
+      kind: 'done',
+      output: input.output,
+      summary: input.summary,
+      data: input.data,
+      sources: dedupeSources(input.sources),
+      artifactIds,
+      draftIds,
+      researchIds: input.researchIds,
+    };
   } else {
     outcome = input;
   }
@@ -271,6 +284,46 @@ export async function finishRun(
     status === 'pending' ? `${agentName(task.agentType)} finished this run${count}; the next one is scheduled` : `${agentName(task.agentType)} finished${count}`,
   );
   return { planId: task.planId, status, due: await queueDuePlanTasks(uid, task.planId) };
+}
+
+const PLATFORM_WORDS: [SocialPlatform, RegExp][] = [
+  ['instagram', /instagram|\binsta\b|\breels?\b/i],
+  ['tiktok', /tiktok/i],
+  ['youtube', /youtube|\bshorts\b/i],
+  ['linkedin', /linkedin/i],
+  ['x', /\btwitter\b|\btweet|\bx post|\bon x\b/i],
+  ['facebook', /facebook/i],
+  ['pinterest', /pinterest|\bpin\b/i],
+  ['threads', /\bthreads\b/i],
+];
+const TYPE_WORDS: [DraftType, RegExp][] = [
+  ['reel_script', /\breel|\bscript|\bshorts?\b|\bvideo/i],
+  ['thread', /\bthread/i],
+  ['carousel', /carousel/i],
+  ['story', /\bstor(y|ies)\b/i],
+  ['caption', /caption/i],
+  ['idea', /\bideas?\b/i],
+];
+
+/** A draft built from a Creator task's output (platform and format guessed from the task). */
+function draftFromOutput(task: Task, output: string, artifacts: { type: string; url: string | null }[]) {
+  const about = `${task.title} ${task.instructions}`;
+  const hashtags = [...new Set(output.match(/#[\p{L}\p{N}_]+/gu) ?? [])].slice(0, 30);
+  return {
+    platform: PLATFORM_WORDS.find(([, re]) => re.test(about))?.[0] ?? ('other' as SocialPlatform),
+    type: TYPE_WORDS.find(([, re]) => re.test(about))?.[0] ?? ('post' as DraftType),
+    title: task.title.slice(0, 200),
+    body: output,
+    hashtags,
+    imageUrls: artifacts.filter((a) => a.type === 'image' && a.url).map((a) => a.url!).slice(0, 10),
+    notes: 'Saved automatically from the Creator Agent\'s result.',
+  };
+}
+
+function dedupeSources(sources: Source[]): Source[] {
+  const seen = new Map<string, Source>();
+  for (const s of sources) if (s.url && !seen.has(s.url)) seen.set(s.url, s);
+  return [...seen.values()].slice(0, 50);
 }
 
 /** The user didn't come back in time: the run expires (they can retry it). */
@@ -325,14 +378,29 @@ export async function updatePlanProgress(uid: string, planId: string): Promise<v
       console.error(`Summary for plan ${planId} failed:`, error);
       summary = `The team finished "${plan.goal}". Here is the work:\n\n${live.map((t) => `**${agentName(t.agentType)} · ${t.title}**\n${t.output}`).join('\n\n')}`;
     }
-    const artifactCount = live.reduce((n, t) => n + t.artifactIds.length, 0);
-    if (artifactCount) summary += `\n\n_${artifactCount} file${artifactCount === 1 ? '' : 's'} and image${artifactCount === 1 ? '' : 's'} are under Tasks._`;
+    const artifacts = await getArtifacts(uid, live.flatMap((t) => t.artifactIds));
+    const images = artifacts.filter((a) => a.type === 'image' && a.url);
+    const drafts = live.reduce((n, t) => n + t.draftIds.length, 0);
+    const research = live.reduce((n, t) => n + t.researchIds.length, 0);
+    const saved = [
+      drafts && `${drafts} draft${drafts === 1 ? '' : 's'}`,
+      research && `${research} research note${research === 1 ? '' : 's'}`,
+      artifacts.length && `${artifacts.length} file${artifacts.length === 1 ? '' : 's'} and image${artifacts.length === 1 ? '' : 's'}`,
+    ].filter(Boolean);
+    if (saved.length) summary += `\n\n_Saved: ${saved.join(', ')}. Find them under Tasks._`;
     const repeating = live.filter((t) => t.status === 'pending' && t.repeat);
     if (repeating.length) {
       summary += `\n\n_${repeating.length === 1 ? 'One task repeats' : `${repeating.length} tasks repeat`} on schedule; you'll find each run under Tasks._`;
     }
     await savePlanSummary(uid, planId, summary);
-    await saveChatMessage(uid, MASTER_ID, { from: 'agent', kind: 'summary', planId, text: summary });
+    await saveChatMessage(uid, MASTER_ID, {
+      from: 'agent',
+      kind: 'summary',
+      planId,
+      text: summary,
+      // The plan's images, shown with the summary.
+      attachments: images.slice(0, 8).map((a) => ({ type: 'image' as const, url: a.url!, name: a.name })),
+    });
   }
 
   if (live.length > 0 && live.every((t) => t.status === 'done')) {

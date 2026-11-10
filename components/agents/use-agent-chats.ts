@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
-import type { MessageKind } from '@/lib/agent-chats';
+import type { MessageAttachment, MessageKind } from '@/lib/agent-chats';
 
 // Client state for the user's saved chats, one per agent. A chat loads its latest page of messages
 // when first opened, then older pages on demand (as the user scrolls up). State is kept per agent,
@@ -20,6 +20,8 @@ export type ChatMessage = {
   /** Set on messages the Master Agent posts on its own (results, questions) and on notes. */
   kind?: MessageKind;
   planId?: string;
+  /** Images shown with the message (previews of generated images). */
+  attachments?: MessageAttachment[];
 };
 
 export type ChatState = {

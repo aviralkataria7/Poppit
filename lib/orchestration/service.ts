@@ -4,10 +4,11 @@ import { agentName } from '@/lib/ai/master-review';
 import { inngest } from '@/lib/inngest/client';
 import { dispatchDueTasks } from './scheduler';
 import { PlanValidationError, dependentsOf, validatePlan, type TaskDraft } from './plan-graph';
-import { addEvent, createPlan, getPlan, getTask, listPlanTasks, setTaskStatuses, toTimestamp, transitionPlan, updateTask } from './store';
-import { ACTIVE_PLAN_STATUSES, MASTER_ID, TASK_USER_DONE_EVENT } from './types';
+import { addEvent, addTaskNote, createPlan, deletePlanCascade, getPlan, getTask, listPlanTasks, setTaskStatuses, toTimestamp, transitionPlan, updateTask } from './store';
+import { ACTIVE_PLAN_STATUSES, MASTER_ID, TASK_USER_DONE_EVENT, type BrowsingMode } from './types';
 
-// The actions that change a plan: start, approve, cancel, answer an agent's question, rerun a task.
+// The actions that change a plan: start, approve, cancel, delete, answer an agent's question, add
+// information to a task, rerun a task.
 // Used by the Master Agent's tools and by the task board's buttons, so both follow the same rules.
 // Each returns a short result the caller can show (or hand back to the model), never throws for
 // expected problems.
@@ -156,4 +157,56 @@ export async function rerunTask(uid: string, taskId: string, feedback: string | 
   await dispatchDueTasks(uid, task.planId);
   const extra = dependents.length ? ` ${dependents.length} task(s) that built on it will run again after it.` : '';
   return { ok: true, planId: task.planId, message: `The ${agentName(task.agentType)} will redo "${task.title}" now.${extra}` };
+}
+
+/**
+ * Adds information from the user to an existing task instead of creating a new one:
+ *   not started yet    the agent gets it in its prompt when the task runs
+ *   running / paused   the agent gets it with its next tool result (and before it reports)
+ *   asking a question  it is passed on as the answer, and the task continues
+ *   finished / failed  the task runs again now, with the information as feedback
+ * Optionally changes whether the agent may browse (e.g. the user says "don't use the web").
+ */
+export async function addTaskInfo(uid: string, taskId: string, info: string, browsing: BrowsingMode | null = null): Promise<ActionResult> {
+  const task = await getTask(uid, taskId);
+  if (!task) return fail('No task with that id.');
+  const text = info.trim();
+  if (!text) return fail('The information is empty.');
+  if (task.status === 'cancelled') return fail('That task was cancelled. Create a new plan if the user still wants this work.');
+
+  if (task.status === 'needs_input') {
+    if (browsing) await addTaskNote(uid, taskId, text, browsing);
+    return answerQuestion(uid, taskId, text);
+  }
+
+  await addTaskNote(uid, taskId, text, browsing);
+  await addEvent(uid, { planId: task.planId, taskId, type: 'info', from: 'user', to: task.agentType, text, status: null });
+
+  if (task.status === 'done' || task.status === 'failed' || task.status === 'expired') {
+    const rerun = await rerunTask(uid, taskId, text);
+    return rerun.ok ? { ...rerun, message: `Added to "${task.title}" and the ${agentName(task.agentType)} is redoing it with this information.` } : rerun;
+  }
+  const when =
+    task.status === 'running' || task.status === 'waiting_for_user'
+      ? 'The agent gets it right away, while it works.'
+      : 'The agent will have it when the task runs.';
+  return { ok: true, planId: task.planId, message: `Added to "${task.title}" (${agentName(task.agentType)}). ${when}` };
+}
+
+/**
+ * Deletes a plan and everything stored for it, to free up space. Plans with work in progress
+ * (running or waiting on the user) must be cancelled first, so no agent writes into a deleted plan.
+ */
+export async function deletePlan(uid: string, planId: string): Promise<ActionResult> {
+  const plan = await getPlan(uid, planId);
+  if (!plan) return fail('Plan not found.');
+  if (plan.status === 'running' || plan.status === 'needs_input') {
+    return fail('This plan is still in progress. Cancel it first, then delete it.');
+  }
+  const tasks = await listPlanTasks(uid, planId);
+  if (tasks.some((t) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_for_user')) {
+    return fail('An agent is still working on this plan. Cancel it and wait a moment, then delete it.');
+  }
+  const removed = await deletePlanCascade(uid, planId);
+  return { ok: true, planId, message: `Deleted "${plan.goal}" (${removed} records).` };
 }

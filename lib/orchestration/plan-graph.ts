@@ -1,4 +1,4 @@
-import { REPEAT_UNITS, isSpecialistId, type RepeatRule, type RepeatUnit, type SpecialistId } from './types';
+import { BROWSING_MODES, REPEAT_UNITS, isSpecialistId, type BrowsingMode, type RepeatRule, type RepeatUnit, type SpecialistId } from './types';
 
 // Validation for the task plans the Master Agent proposes. Pure functions, so they are easy to test
 // and safe to run on untrusted model output.
@@ -22,12 +22,15 @@ export type TaskDraft = {
   /** When to run (ms), or null for as soon as possible. */
   runAt: number | null;
   repeat: RepeatDraft | null;
+  /** Null means "auto". */
+  browsing?: string | null;
 };
 
-export type ValidTaskDraft = Omit<TaskDraft, 'agentType' | 'runAt' | 'repeat'> & {
+export type ValidTaskDraft = Omit<TaskDraft, 'agentType' | 'runAt' | 'repeat' | 'browsing'> & {
   agentType: SpecialistId;
   scheduledAt: number;
   repeat: RepeatRule | null;
+  browsing: BrowsingMode;
 };
 
 export class PlanValidationError extends Error {}
@@ -80,6 +83,7 @@ export function validatePlan(drafts: TaskDraft[], { now, timeZone }: { now: numb
         dependsOn: [...new Set(d.dependsOn)],
         scheduledAt,
         repeat: d.repeat ? normalizeRepeat(d, scheduledAt, timeZone) : null,
+        browsing: (BROWSING_MODES as readonly string[]).includes(d.browsing ?? '') ? (d.browsing as BrowsingMode) : 'auto',
       });
     }
   }

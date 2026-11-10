@@ -1,5 +1,6 @@
 import 'server-only';
 import { inngest } from '@/lib/inngest/client';
+import { getAdminDb } from '@/lib/firebase-admin';
 import { findDueTaskRefs, findStuckQueued, pendingTaskRefs, queueTaskRefs } from './store';
 import { TASK_EXECUTE_EVENT, type TaskExecuteData } from './types';
 
@@ -19,6 +20,13 @@ const STUCK_AFTER_MS = 30 * 60_000;
 export const CRON_BATCH = 200;
 
 export const toExecuteEvent = (data: TaskExecuteData) => ({ name: TASK_EXECUTE_EVENT, id: data.runId, data });
+
+/**
+ * The event again for a run whose first event never started it (no worker was running, or sending
+ * failed). Inngest ignores a repeated event id for 24 hours, so it gets a fresh id; the run still
+ * can't start twice, because the executor is idempotent on runId and claiming needs a queued task.
+ */
+export const toResendEvent = (data: TaskExecuteData) => ({ name: TASK_EXECUTE_EVENT, id: `${data.runId}-resend-${Date.now()}`, data });
 
 /** Queues every user's pending tasks due within the horizon (one transaction per batch). */
 export async function queueDueTasks(limit = CRON_BATCH): Promise<TaskExecuteData[]> {
@@ -47,6 +55,32 @@ export async function sendTaskEvents(events: TaskExecuteData[]): Promise<void> {
   } catch (error) {
     console.error(`Sending ${events.length} task/execute event(s) failed; the cron will retry:`, error);
   }
+}
+
+/**
+ * Sends the events of every queued task again (same runId, so a run that did get its event isn't
+ * started twice). Used when the worker starts: if events were sent while nothing was running, the
+ * tasks are picked up now instead of waiting for the cron. Per-user queries, so no index is needed.
+ */
+export async function resendQueuedTasks(): Promise<number> {
+  const db = getAdminDb();
+  const users = await db.collection('users').listDocuments();
+  const events: TaskExecuteData[] = [];
+  for (const user of users) {
+    const snap = await user.collection('tasks').where('status', '==', 'queued').get();
+    for (const d of snap.docs) {
+      if (!d.get('runId')) continue;
+      events.push({
+        uid: user.id,
+        taskId: d.id,
+        runId: d.get('runId'),
+        agentType: d.get('agentType') ?? d.get('agentId'),
+        scheduledAt: d.get('scheduledAt')?.toMillis?.() ?? Date.now(),
+      });
+    }
+  }
+  if (events.length) await inngest.send(events.map(toResendEvent));
+  return events.length;
 }
 
 /** Queues a plan's due tasks and sends their events right away. */

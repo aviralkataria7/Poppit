@@ -12,7 +12,10 @@ import { getAdminDb } from './firebase-admin';
 // and never stored.
 
 /** What a message is about, beyond ordinary chat. Plain chat messages have no kind. */
-export type MessageKind = 'summary' | 'clarification' | 'problem' | 'note';
+export type MessageKind = 'summary' | 'clarification' | 'problem' | 'note' | 'artifact';
+
+/** An image shown with a message (e.g. a preview of something an agent generated). */
+export type MessageAttachment = { type: 'image'; url: string; name: string };
 
 export type StoredMessage = {
   id: string;
@@ -22,6 +25,7 @@ export type StoredMessage = {
   at: number;
   kind?: MessageKind;
   planId?: string;
+  attachments?: MessageAttachment[];
 };
 
 /** Messages per page when the chat loads and each time the user scrolls up for more. */
@@ -41,6 +45,7 @@ function toMessage(doc: FirebaseFirestore.QueryDocumentSnapshot): StoredMessage 
     at: d.createdAt?.toMillis?.() ?? 0,
     ...(d.kind ? { kind: d.kind } : {}),
     ...(d.planId ? { planId: d.planId } : {}),
+    ...(Array.isArray(d.attachments) && d.attachments.length ? { attachments: d.attachments } : {}),
   };
 }
 
@@ -79,7 +84,7 @@ export function newChatMessageId(uid: string, agentId: string): string {
 export async function saveChatMessage(
   uid: string,
   agentId: string,
-  message: { from: 'user' | 'agent'; text: string; at?: number; id?: string; kind?: MessageKind; planId?: string },
+  message: { from: 'user' | 'agent'; text: string; at?: number; id?: string; kind?: MessageKind; planId?: string; attachments?: MessageAttachment[] },
 ) {
   const ref = message.id ? messagesRef(uid, agentId).doc(message.id) : messagesRef(uid, agentId).doc();
   await ref.set({
@@ -88,5 +93,6 @@ export async function saveChatMessage(
     createdAt: message.at ? Timestamp.fromMillis(message.at) : Timestamp.now(),
     ...(message.kind ? { kind: message.kind } : {}),
     ...(message.planId ? { planId: message.planId } : {}),
+    ...(message.attachments?.length ? { attachments: message.attachments.slice(0, 12) } : {}),
   });
 }

@@ -49,6 +49,9 @@ async function setSandbox(campaignId: string, patch: Record<string, unknown>) {
  * time, with the /campaign folders. Concurrent callers wait for a single creation.
  */
 export async function ensureSandbox(campaignId: string): Promise<Sandbox> {
+  // Local test scripts can stand in a sandbox here (never set in the app or the worker).
+  const override = (globalThis as { __POPPIT_TEST_SANDBOX__?: Sandbox }).__POPPIT_TEST_SANDBOX__;
+  if (override) return override;
   for (let attempt = 0; attempt < 60; attempt++) {
     const claim = await getAdminDb().runTransaction(async (tx) => {
       const doc = await tx.get(campaignRef(campaignId));

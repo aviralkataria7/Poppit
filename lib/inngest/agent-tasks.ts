@@ -1,12 +1,10 @@
 import { inngest } from './client';
-import { CRON_BATCH, findStuckTasks, queueDueTasks, toExecuteEvent } from '@/lib/orchestration/scheduler';
+import { CRON_BATCH, findStuckTasks, queueDueTasks, toExecuteEvent, toResendEvent } from '@/lib/orchestration/scheduler';
 import {
   abandonRunAndReport,
-  agentHolder,
   doWork,
   expireRun,
   finishRun,
-  postponeRun,
   prepareRun,
   resumeWork,
   reviewWork,
@@ -16,18 +14,21 @@ import {
   type WorkResult,
 } from '@/lib/orchestration/runner';
 import { claimRun } from '@/lib/orchestration/store';
-import { acquireSandboxLock, releaseSandboxLock } from '@/lib/sandbox/lock';
 import { listActiveSandboxCampaigns, saveCampaignFilesAndKill } from '@/lib/sandbox/lifecycle';
-import { TASK_EXECUTE_EVENT, TASK_USER_DONE_EVENT, CAMPAIGN_ENDED_EVENT, type ArtifactDraft, type TaskExecuteData } from '@/lib/orchestration/types';
+import { TASK_EXECUTE_EVENT, TASK_USER_DONE_EVENT, CAMPAIGN_ENDED_EVENT, type TaskExecuteData } from '@/lib/orchestration/types';
 
 // Inngest functions for the Master Agent's tasks. They run in the background worker
 // (worker/index.ts, connected to Inngest), never inside Next.js requests.
 //
 //   queueDueAgentTasks  cron, every 15 min: queue every pending task due in the next 15 minutes
 //                       (atomically), send one task/execute event per task, and check sandboxes
-//   executeAgentTask    task/execute: sleep until the task's time, claim the run, take the campaign
-//                       computer, run the agent (pausing for the user when it asks), let the Master
-//                       Agent review it, save the result and artifacts, then send dependents
+//   executeAgentTask    task/execute: sleep until the task's time, claim the run, run the agent
+//                       (pausing for the user when it asks), let the Master Agent review it, save
+//                       the result and artifacts, then send dependents
+//
+// Tasks that don't depend on each other run in parallel, one agent per task, up to the concurrency
+// limits below. Agents share the campaign computer safely: each browses in its own Chrome tab, and
+// only direct mouse/keyboard actions take the computer's lock, one action at a time.
 //   endCampaign         campaign/ended: save the sandbox's files to ImageKit, then kill it
 //
 // No task runs twice:
@@ -44,10 +45,6 @@ const AGENT_CONCURRENCY = 50;
 const MAX_REVISIONS = 1;
 /** Times one run may pause for the user. */
 const MAX_PAUSES = 5;
-/** Waiting for a busy campaign computer: tries × interval, then the run is rescheduled. */
-const LOCK_TRIES = 20;
-const LOCK_RETRY = '30s';
-const BUSY_RETRY_MS = 5 * 60_000;
 /** Cron batches per run; anything beyond waits for the next run (overdue tasks are included). */
 const MAX_CRON_BATCHES = 5;
 
@@ -62,10 +59,10 @@ export const queueDueAgentTasks = inngest.createFunction(
       queued += due.length;
       if (due.length < CRON_BATCH) break;
     }
-    // Tasks whose event got lost (e.g. sending failed after queueing) are sent again with the
-    // same runId; if the original event did arrive, Inngest drops the duplicate.
+    // Tasks whose event never started a run (no worker, or sending failed) are sent again under a
+    // fresh event id; the executor's idempotency on runId still allows only one run.
     const stuck = await step.run('find-stuck-tasks', () => findStuckTasks());
-    if (stuck.length) await step.sendEvent('resend-stuck-tasks', stuck.map(toExecuteEvent));
+    if (stuck.length) await step.sendEvent('resend-stuck-tasks', stuck.map(toResendEvent));
     // Record sandboxes that paused themselves when idle, so the UI shows the real state.
     const sandboxes = await step.run('sync-sandboxes', () => listActiveSandboxCampaigns());
     return { queued, resent: stuck.length, sandboxesChecked: sandboxes };
@@ -100,30 +97,9 @@ export const executeAgentTask = inngest.createFunction(
 
     const info = await step.run('prepare-run', () => prepareRun(uid, taskId));
     if (!info) return { skipped: 'The task no longer exists.' };
-    const campaignId = info.campaignId;
-    const holder = agentHolder({ taskId, runId, agentType: info.agentType });
-
-    /** Takes the campaign computer, waiting while someone else uses it. */
-    const takeComputer = async (label: string): Promise<boolean> => {
-      if (!info.usesSandbox || !campaignId) return true;
-      for (let i = 0; i < LOCK_TRIES; i++) {
-        if (await step.run(`${label}-lock-${i}`, () => acquireSandboxLock(campaignId, holder))) return true;
-        await step.sleep(`${label}-wait-${i}`, LOCK_RETRY);
-      }
-      return false;
-    };
-    const releaseComputer = async (label: string) => {
-      if (info.usesSandbox && campaignId) await step.run(`release-computer-${label}`, () => releaseSandboxLock(campaignId, holder));
-    };
-
-    if (!(await takeComputer('start'))) {
-      await step.run('computer-busy', () => postponeRun(uid, taskId, runId, BUSY_RETRY_MS));
-      return { status: 'rescheduled', reason: 'The campaign computer stayed busy.' };
-    }
 
     let revision: Revision | null = null;
-    let output = '';
-    let artifacts: ArtifactDraft[] = [];
+    let result: Extract<WorkResult, { kind: 'done' }> | null = null;
     for (let round = 0; round <= MAX_REVISIONS; round++) {
       let work: WorkResult = await step.run(`do-work-${round}`, () => doWork(uid, taskId, runId, revision));
 
@@ -142,41 +118,33 @@ export const executeAgentTask = inngest.createFunction(
           await step.run('expire-run', () => expireRun(uid, taskId, runId));
           return { status: 'expired' };
         }
-        if (!(await takeComputer(`resume-${round}-${pause}`))) {
-          await step.run(`resume-busy-${round}-${pause}`, () => finishRun(uid, taskId, runId, { kind: 'failed', error: 'The campaign computer stayed busy after your action.' }));
-          return { status: 'failed' };
-        }
         work = await step.run(`resume-work-${round}-${pause}`, () => resumeWork(uid, taskId, runId));
       }
 
       if (work.kind === 'stale') {
-        await releaseComputer('stale');
         return { skipped: 'The run was cancelled while it was working.' };
       }
       if (work.kind === 'needs_input') {
         const question = work.question;
-        await releaseComputer('question');
         await step.run('save-question', () => finishRun(uid, taskId, runId, { kind: 'needs_input', question }));
         return { status: 'needs_input' };
       }
-      output = work.output;
-      artifacts = work.artifacts;
-      if (round === MAX_REVISIONS) break;
-      const current = output;
+      result = work;
+      // Out of time: no revision round, deliver what there is.
+      if (round === MAX_REVISIONS || work.timedOut) break;
+      const current = work.output;
       const review = await step.run(`review-${round}`, () => reviewWork(uid, taskId, current));
       if (review.approved) break;
       revision = { feedback: review.feedback, previousOutput: current };
     }
-    await releaseComputer('done');
 
-    const finalOutput = output;
-    const finalArtifacts = artifacts;
-    const finished = await step.run('save-result', () => finishRun(uid, taskId, runId, { kind: 'done', output: finalOutput, artifacts: finalArtifacts }));
+    const final = result!;
+    const finished = await step.run('save-result', () => finishRun(uid, taskId, runId, final));
     // Dependents (and a repeat due soon) were queued when the result was saved: send them now.
     if (finished.due.length) await step.sendEvent('send-due-tasks', finished.due.map(toExecuteEvent));
     const planId = finished.planId;
     if (planId) await step.run('update-plan', () => updatePlanProgress(uid, planId));
-    return { status: finished.status, artifacts: finalArtifacts.length };
+    return { status: finished.status, artifacts: final.artifacts.length, drafts: final.draftIds.length, timedOut: final.timedOut };
   },
 );
 

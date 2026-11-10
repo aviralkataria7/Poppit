@@ -3,16 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
     "inngest:dev": "npx inngest-cli@latest dev --no-discovery",
-    "worker": "node --env-file=.env --conditions=react-server --import tsx worker/index.ts"
+    "worker": "node --env-file=.env --conditions=react-server --import tsx worker/index.ts",
+    "worker:watch": "tsx watch --env-file=.env --conditions=react-server worker/index.ts",
+    "db:apply": "node --env-file=.env --conditions=react-server --import tsx scripts/db-apply.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
     "@e2b/desktop": "^2.5.0",
+    "@google/genai": "^3.0.0",
     "@imagekit/nodejs": "^7.14.0",
     "@openai/agents": "^0.21.0",
     "class-variance-authority": "^0.7.1",

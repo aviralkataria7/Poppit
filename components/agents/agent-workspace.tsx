@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MousePointerClick } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Office } from '@/lib/offices';
@@ -8,7 +8,7 @@ import type { OfficeScene } from '@/lib/office-scene';
 import { OfficeCard } from '@/components/overview/office-card';
 import { MASTER_AGENT, type WorkspaceAgent } from '@/lib/agent-roles';
 import type { AgentStatus, PlanWithTasks } from '@/lib/orchestration/types';
-import { AgentAvatar, AgentPanel, DEFAULT_SETTINGS, type AgentSettings } from './agent-panel';
+import { AgentPanel, DEFAULT_SETTINGS, type AgentSettings } from './agent-panel';
 import { EMPTY_CHAT, useAgentChats } from './use-agent-chats';
 import { MasterAgentCard } from './master-agent-card';
 import { usePlans } from './use-plans';
@@ -16,7 +16,7 @@ import { isWorking, useAgentStatus } from './use-agent-status';
 import { AnchoredStatusPopover } from './agent-status-popover';
 import { LoginSession, type LoginRequest } from './computer-view';
 import { TaskActionsContext, type TaskActions } from './task-actions';
-import { statusLabel } from './status-label';
+import { AgentRail } from './agent-rail';
 
 // The two-column layout shared by the Overview and AI Agent pages: the left column, and the live
 // office on the right. One selection drives both sides — clicking a character in the office (or a
@@ -31,7 +31,7 @@ import { statusLabel } from './status-label';
 // highlighted card (selection id "master"); the user asks it for work, and it assigns tasks to the
 // specialists.
 //
-//   AI Agent page:  <AgentWorkspace … />                       Master card + roster + panel
+//   AI Agent page:  <AgentWorkspace … />                       icon bar + full-height panel (Master Agent first)
 //   Overview page:  <AgentWorkspace roster={false} …>{cards}</AgentWorkspace>
 //                   shows the Master card and `children` until an agent is picked, then the panel
 //                   with a back button.
@@ -56,7 +56,8 @@ type Props = {
 export function AgentWorkspace({ campaignId, agents, office, scene, initialAgentId, roster = true, children, closeLabel }: Props) {
   const everyone = useMemo(() => [MASTER_AGENT, ...agents], [agents]);
   const [selectedId, setSelectedId] = useState<string | null>(
-    everyone.some((a) => a.id === initialAgentId) ? initialAgentId : null,
+    // The AI Agent page always shows someone: the Master Agent unless a link picked another agent.
+    everyone.some((a) => a.id === initialAgentId) ? initialAgentId : roster ? MASTER_AGENT.id : null,
   );
   // Per-agent state survives switching between agents. Chats are saved on the server, keyed by
   // agent id (not office seat), and loaded a page at a time; settings last for this visit.
@@ -75,6 +76,14 @@ export function AgentWorkspace({ campaignId, agents, office, scene, initialAgent
   useEffect(() => {
     if (statusSignature) refreshPlans();
   }, [statusSignature, refreshPlans]);
+
+  // Agents post into the Master Agent chat while they work (e.g. a preview of each image the
+  // Creator makes). Their current step changes when that happens, so pick new messages up then.
+  const stepSignature = agentStatus.data?.agents.map((a) => `${a.agentType}:${a.currentStep ?? ''}`).join('|') ?? '';
+  const masterReadyForSteps = chats[MASTER_AGENT.role.id]?.status === 'ready';
+  useEffect(() => {
+    if (stepSignature && masterReadyForSteps) refreshLatest(MASTER_AGENT.role.id);
+  }, [stepSignature, masterReadyForSteps, refreshLatest]);
 
   const actions = useMemo<TaskActions>(
     () => ({
@@ -167,6 +176,7 @@ export function AgentWorkspace({ campaignId, agents, office, scene, initialAgent
       onOpenMaster={agent.id === MASTER_AGENT.id ? undefined : openMaster}
       onClose={children ? () => setSelection(null) : undefined}
       closeLabel={closeLabel}
+      fill={roster}
     />
   );
 
@@ -176,23 +186,20 @@ export function AgentWorkspace({ campaignId, agents, office, scene, initialAgent
   return (
     <TaskActionsContext.Provider value={actions}>
     <div className="grid gap-6 lg:grid-cols-2">
+      {roster ? (
+        // AI Agent page: the team as a slim icon bar, and the selected agent's chat beside it at
+        // full height (sticky below the header on large screens, like the office).
+        <div
+          ref={leftRef}
+          className={cn(enter, 'flex min-w-0 scroll-mt-[92px] flex-col gap-4 lg:sticky lg:top-[84px] lg:h-[max(560px,calc(100dvh-108px))] lg:flex-row lg:self-start')}
+        >
+          <AgentRail agents={agents} selectedId={selectedId} onSelect={setSelection} statusOf={(a) => agentStatus.byAgent(a.role.id)} working={working} />
+          <div className="min-w-0 flex-1 lg:h-full">{panel ?? <NoAgentSelected hasOffice={!!scene} />}</div>
+        </div>
+      ) : (
       <div ref={leftRef} className="flex min-w-0 scroll-mt-[92px] flex-col gap-6">
-        {roster && (
-          <div className={enter}>
-            <AgentRoster
-              agents={agents}
-              plans={plans}
-              selectedId={selectedId}
-              onSelect={setSelection}
-              statusOf={(a) => agentStatus.byAgent(a.role.id)}
-              working={working}
-              popoverProps={popoverProps}
-            />
-          </div>
-        )}
-
         {panel ? (
-          <div className={enter} style={roster ? { animationDelay: '80ms', animationFillMode: 'both' } : undefined}>
+          <div className={enter}>
             {panel}
           </div>
         ) : children ? (
@@ -208,6 +215,7 @@ export function AgentWorkspace({ campaignId, agents, office, scene, initialAgent
           </div>
         )}
       </div>
+      )}
 
       {/* Right half: the campaign's AI agent office, with clickable agents. On large screens it sticks
           below the 76px header (+8px main padding) and fills the rest of the viewport (24px gap below). */}
@@ -224,7 +232,11 @@ export function AgentWorkspace({ campaignId, agents, office, scene, initialAgent
           statusOf={(roleId) => agentStatus.byAgent(roleId)?.status ?? null}
           renderPopover={
             selectedSeat
-              ? (anchor, dismissed, onDismiss) => <AnchoredStatusPopover {...popoverProps(selectedSeat)} anchor={anchor} open={!dismissed} onDismiss={onDismiss} />
+              ? (anchor, dismissed, onDismiss) => (
+                  // Keyed by agent: the positioner keeps the element it first anchored to, so a new
+                  // selection needs a fresh popover to move to the newly selected character.
+                  <AnchoredStatusPopover key={selectedSeat.id} {...popoverProps(selectedSeat)} anchor={anchor} open={!dismissed} onDismiss={onDismiss} />
+                )
               : undefined
           }
         />
@@ -251,118 +263,6 @@ function planKey(plans: PlanWithTasks[] | null): string {
   return plans ? plans.map((p) => `${p.id}:${p.status}:${p.updatedAt}`).join('|') : '';
 }
 
-type PopoverProps = Omit<React.ComponentProps<typeof AnchoredStatusPopover>, 'anchor' | 'open' | 'onDismiss'>;
-
-function AgentRoster({
-  agents,
-  plans,
-  selectedId,
-  onSelect,
-  statusOf,
-  working,
-  popoverProps,
-}: {
-  agents: WorkspaceAgent[];
-  plans: PlanWithTasks[] | null;
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  statusOf: (agent: WorkspaceAgent) => AgentStatus | null;
-  working: number;
-  popoverProps: (agent: WorkspaceAgent) => PopoverProps;
-}) {
-  return (
-    <section className={cn(card, 'p-5 sm:p-6')}>
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-bold tracking-tight text-[#20212A]">Your AI team</h2>
-          <p className="mt-0.5 text-sm text-[#20212A]/50">Give the Master Agent a task, or ask any agent a question</p>
-        </div>
-        <span
-          className={cn(
-            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold',
-            working ? 'bg-[#E8F0FD] text-[#2F6FDB]' : 'bg-[#20212A]/[0.05] text-[#20212A]/55',
-          )}
-        >
-          <span className={cn('size-1.5 rounded-full', working ? 'animate-pulse bg-[#2F6FDB]' : 'bg-[#20212A]/30')} />
-          {working ? `${working} working` : 'All idle'}
-        </span>
-      </div>
-
-      {/* The team lead: larger and highlighted, above the specialists it coordinates. */}
-      <div className="mt-4">
-        <MasterAgentCard variant="roster" plans={plans} team={agents} selected={selectedId === MASTER_AGENT.id} onOpen={() => onSelect(MASTER_AGENT.id)} />
-      </div>
-
-      {/* One row; scrolls if the team grows. The selected agent's status popover floats above it. */}
-      <div role="radiogroup" aria-label="AI agents" className="-mx-1 mt-4 flex gap-3 overflow-x-auto px-1 pb-1">
-        {agents.map((agent) => (
-          <RosterItem
-            key={agent.id}
-            agent={agent}
-            status={statusOf(agent)}
-            selected={agent.id === selectedId}
-            onSelect={() => onSelect(agent.id)}
-            popover={popoverProps(agent)}
-          />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function RosterItem({
-  agent,
-  status,
-  selected,
-  onSelect,
-  popover,
-}: {
-  agent: WorkspaceAgent;
-  status: AgentStatus | null;
-  selected: boolean;
-  onSelect: () => void;
-  popover: PopoverProps;
-}) {
-  const { role } = agent;
-  const ref = useRef<HTMLButtonElement>(null);
-  // The popover opens with the selection; dismissing it (Escape, click outside) keeps the selection.
-  const [dismissed, setDismissed] = useState(false);
-  useEffect(() => {
-    if (selected) setDismissed(false);
-  }, [selected]);
-  const label = statusLabel(status);
-
-  return (
-    <>
-      <button
-        ref={ref}
-        type="button"
-        role="radio"
-        aria-checked={selected}
-        onClick={() => {
-          onSelect();
-          setDismissed(false);
-        }}
-        className={cn(
-          'group relative flex min-w-[118px] flex-1 flex-col items-center rounded-3xl px-3 pb-3.5 pt-3 text-center outline-none transition duration-300',
-          'focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2',
-          selected ? 'shadow-[0_14px_28px_-16px_var(--accent)] ring-2 ring-[var(--accent)]' : 'bg-[#FAF9FD] ring-1 ring-[#20212A]/[0.05] hover:-translate-y-0.5 hover:bg-[#F4F2F9]',
-        )}
-        style={{ '--accent': role.accent, backgroundColor: selected ? role.tint : undefined } as CSSProperties}
-      >
-        <AgentAvatar agent={agent} size={64} className={cn('transition-transform duration-300', selected ? 'scale-105' : 'group-hover:scale-105')} />
-        <span className={cn('mt-2.5 text-sm font-semibold leading-tight', selected ? '' : 'text-[#20212A]')} style={selected ? { color: role.accent } : undefined}>
-          {role.name}
-        </span>
-        <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#20212A]/50">
-          <span className={cn('size-1.5 rounded-full', label.dot)} /> {label.text}
-        </span>
-      </button>
-      {selected && <AnchoredStatusPopover {...popover} anchor={() => ref.current} open={!dismissed} onDismiss={() => setDismissed(true)} />}
-    </>
-  );
-}
-
 function NoAgentSelected({ hasOffice }: { hasOffice: boolean }) {
   return (
     <section className={cn(card, 'flex flex-col items-center px-6 py-14 text-center')}>
@@ -371,7 +271,7 @@ function NoAgentSelected({ hasOffice }: { hasOffice: boolean }) {
       </span>
       <p className="mt-4 font-semibold text-[#20212A]">Pick an agent to get started</p>
       <p className="mt-1 max-w-xs text-sm text-[#20212A]/50">
-        Choose someone from your team above{hasOffice ? ', or click an agent in the office' : ''} to open their chat, history and settings.
+        Choose someone from the bar{hasOffice ? ', or click an agent in the office' : ''} to open their chat, tasks, computer and settings.
       </p>
     </section>
   );

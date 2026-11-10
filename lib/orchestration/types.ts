@@ -8,6 +8,8 @@
 //   users/{uid}/taskRuns/{runId}      one execution of a task: status, output, timing
 //   users/{uid}/taskEvents/{eventId}  assignments, status changes, agent ↔ Master messages, reviews
 //   users/{uid}/artifacts/{artifactId} files, images and links agents produced (campaign + task)
+//   users/{uid}/drafts/{draftId}       posts, captions, threads, scripts and ideas the Creator saved
+//   users/{uid}/research/{researchId}  findings and sources the Research Agent saved
 //   users/{uid}/taskRunStates/{runId}  a paused run's saved RunState (chunked), while waiting for the user
 //   campaigns/{id}.sandbox             the campaign's shared E2B desktop sandbox (see lib/sandbox)
 //
@@ -106,6 +108,18 @@ export type RepeatRule = {
 
 export type Clarification = { question: string; answer: string | null; askedAt: number };
 
+/** Information the user added to a task after it was assigned (the task is updated, not replaced). */
+export type TaskNote = { text: string; at: number };
+
+/**
+ * Whether the agent browses the web for the task:
+ *   auto      use its own knowledge, and browse for anything current or uncertain (default)
+ *   required  check live sources (the task depends on current information)
+ *   off       don't browse (the user said so)
+ */
+export const BROWSING_MODES = ['auto', 'required', 'off'] as const;
+export type BrowsingMode = (typeof BROWSING_MODES)[number];
+
 export type Plan = {
   id: string;
   campaignId: string | null;
@@ -148,28 +162,91 @@ export type Task = {
   waitingFor: WaitingFor | null;
   /** Artifacts of the latest run. */
   artifactIds: string[];
+  /** Drafts and research saved by the latest run. */
+  draftIds: string[];
+  researchIds: string[];
+  /** One-line summary of the latest result. */
+  summary: string | null;
   /** Latest result. */
   output: string | null;
   error: string | null;
   /** Feedback from the user, applied on the next run. */
   feedback: string | null;
   clarifications: Clarification[];
+  /** Extra information from the user, in the order it was added. */
+  notes: TaskNote[];
+  browsing: BrowsingMode;
   order: number;
   createdAt: number;
 };
 
 export type TaskRunStatus = 'running' | 'done' | 'failed' | 'needs_input' | 'waiting_for_user' | 'expired' | 'cancelled';
 
+/** One execution of a task, kept as its result record: easy to find by campaign, agent or task. */
 export type TaskRun = {
   id: string;
   taskId: string;
   planId: string;
+  campaignId: string | null;
+  agentType: SpecialistId | null;
+  title: string;
   status: TaskRunStatus;
   scheduledAt: number;
   startedAt: number;
   finishedAt: number | null;
+  summary: string | null;
   output: string | null;
+  /** Structured result data the agent reported (JSON). */
+  data: unknown;
+  sources: Source[];
+  artifactIds: string[];
+  draftIds: string[];
+  researchIds: string[];
   error: string | null;
+};
+
+/** A web page an agent used. */
+export type Source = { url: string; title: string | null };
+
+export const SOCIAL_PLATFORMS = ['instagram', 'tiktok', 'youtube', 'x', 'linkedin', 'facebook', 'pinterest', 'threads', 'reddit', 'other'] as const;
+export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number];
+
+export const DRAFT_TYPES = ['post', 'caption', 'thread', 'reel_script', 'story', 'carousel', 'idea', 'other'] as const;
+export type DraftType = (typeof DRAFT_TYPES)[number];
+
+/** A piece of content the Creator Agent wrote, saved for the user to review and schedule. */
+export type Draft = {
+  id: string;
+  campaignId: string | null;
+  planId: string | null;
+  taskId: string | null;
+  runId: string | null;
+  platform: SocialPlatform;
+  type: DraftType;
+  title: string;
+  body: string;
+  hashtags: string[];
+  imageUrls: string[];
+  notes: string | null;
+  /** draft → (later) scheduled / published; discarded when a revision replaced it. */
+  status: 'draft' | 'discarded';
+  createdAt: number;
+};
+
+/** Findings the Research Agent saved, with their sources. */
+export type ResearchItem = {
+  id: string;
+  campaignId: string | null;
+  planId: string | null;
+  taskId: string | null;
+  runId: string | null;
+  title: string;
+  summary: string;
+  findings: string[];
+  platform: SocialPlatform | null;
+  sources: Source[];
+  tags: string[];
+  createdAt: number;
 };
 
 export type TaskEventType =
@@ -179,6 +256,7 @@ export type TaskEventType =
   | 'answer' // Master or user → agent
   | 'escalated' // Master → user
   | 'update' // agent → Master progress note
+  | 'info' // user (via Master) → agent: information added to the task
   | 'response' // agent's delivered output
   | 'review'; // Master's review of an output
 
@@ -194,8 +272,8 @@ export type TaskEvent = {
   createdAt: number;
 };
 
-/** A plan with its tasks, recent runs, artifacts and activity, as the task board shows it. */
-export type PlanWithTasks = Plan & { tasks: Task[]; runs: TaskRun[]; events: TaskEvent[]; artifacts: Artifact[] };
+/** A plan with its tasks, recent runs, artifacts, drafts, research and activity, as the task board shows it. */
+export type PlanWithTasks = Plan & { tasks: Task[]; runs: TaskRun[]; events: TaskEvent[]; artifacts: Artifact[]; drafts: Draft[]; research: ResearchItem[] };
 
 export const ACTIVE_PLAN_STATUSES: readonly PlanStatus[] = ['awaiting_approval', 'running', 'needs_input'];
 

@@ -1,14 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { CalendarClock, ChevronDown, ClipboardList, KeyRound, Loader2, MessageCircle, Repeat, RotateCw } from 'lucide-react';
+import { AlertDialog } from '@base-ui/react/alert-dialog';
+import { CalendarClock, ChevronDown, ClipboardList, KeyRound, Loader2, MessageCircle, Repeat, RotateCw, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AGENT_ROLES, MASTER_ROLE } from '@/lib/agent-roles';
-import { hasRun, type Artifact, type PlanStatus, type PlanWithTasks, type Task, type TaskEvent, type TaskRun, type TaskStatus } from '@/lib/orchestration/types';
+import { hasRun, type Artifact, type Draft, type ResearchItem, type PlanStatus, type PlanWithTasks, type Task, type TaskEvent, type TaskRun, type TaskStatus } from '@/lib/orchestration/types';
 import { describeRepeat } from '@/lib/orchestration/repeat';
 import { FormattedText } from './formatted-text';
 import { ArtifactGrid } from './artifact-grid';
 import { useTaskActions } from './task-actions';
+import type { PlanActionType } from './use-plans';
 
 // The Master Agent's task board: each plan with its tasks, who they're assigned to, what they wait
 // on, when they run (and repeat), their status, output, past runs and the conversation between the
@@ -70,7 +72,7 @@ type BoardProps = {
   failed: boolean;
   /** Plan id with an action in flight. */
   busyPlanId: string | null;
-  onAction: (planId: string, action: 'approve' | 'cancel') => void;
+  onAction: (planId: string, action: PlanActionType) => void;
   onOpenChat: () => void;
 };
 
@@ -127,7 +129,13 @@ function PlanCard({ plan, busy, onAction, onOpenChat }: { plan: PlanWithTasks; b
             {new Date(plan.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · {done}/{total} tasks done
           </p>
         </div>
-        <StatusPill status={plan.status} />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <StatusPill status={plan.status} />
+          {/* Finished, failed, cancelled or never-approved plans can be deleted to free up space. */}
+          {(plan.status === 'completed' || plan.status === 'failed' || plan.status === 'cancelled' || plan.status === 'awaiting_approval') && (
+            <DeletePlanButton goal={plan.goal} busy={busy} onConfirm={() => onAction(plan.id, 'delete')} />
+          )}
+        </div>
       </div>
 
       <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#20212A]/[0.06]" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-label="Plan progress">
@@ -148,6 +156,8 @@ function PlanCard({ plan, busy, onAction, onOpenChat }: { plan: PlanWithTasks; b
               events={plan.events.filter((e) => e.taskId === task.id)}
               runs={plan.runs.filter((r) => r.taskId === task.id)}
               artifacts={plan.artifacts.filter((a) => task.artifactIds.includes(a.id))}
+              drafts={plan.drafts.filter((d) => task.draftIds.includes(d.id))}
+              research={plan.research.filter((r) => task.researchIds.includes(r.id))}
               after={task.dependsOn.map(titleOf)}
               onOpenChat={onOpenChat}
             />
@@ -188,6 +198,7 @@ const EVENT_LABEL: Partial<Record<TaskEvent['type'], string>> = {
   escalated: 'asked you',
   update: 'update',
   review: 'review',
+  info: 'added info for',
 };
 
 export function TaskRow({
@@ -195,6 +206,8 @@ export function TaskRow({
   events,
   runs = [],
   artifacts = [],
+  drafts = [],
+  research = [],
   after = [],
   onOpenChat,
 }: {
@@ -202,6 +215,8 @@ export function TaskRow({
   events: TaskEvent[];
   runs?: TaskRun[];
   artifacts?: Artifact[];
+  drafts?: Draft[];
+  research?: ResearchItem[];
   after?: string[];
   onOpenChat?: () => void;
 }) {
@@ -213,7 +228,9 @@ export function TaskRow({
   const talk = events.filter((e) => e.type in EVENT_LABEL && e.type !== 'assigned');
   // Past runs are worth listing for repeating tasks; a one-off task's run is its output.
   const history = task.repeat ? runs.filter((r) => r.status !== 'running') : [];
-  const expandable = Boolean(task.output || talk.length || task.error || history.length || artifacts.length);
+  // Sources of the latest finished run.
+  const sources = runs.find((r) => r.status === 'done')?.sources ?? [];
+  const expandable = Boolean(task.output || talk.length || task.error || history.length || artifacts.length || drafts.length || research.length);
   const waitingToRun = task.status === 'draft' || task.status === 'pending' || task.status === 'queued';
   const schedule = waitingToRun
     ? `${task.runCount > 0 ? 'Next run' : 'Runs'} ${formatWhen(task.scheduledAt)}`
@@ -268,6 +285,12 @@ export function TaskRow({
             </button>
           )}
         </div>
+      )}
+
+      {task.status === 'queued' && process.env.NODE_ENV !== 'production' && Date.now() - task.scheduledAt > 2 * 60_000 && (
+        <p className="mx-2.5 -mt-1 mb-2.5 rounded-lg bg-[#FEF3DC] px-3 py-2 text-[11px] text-[#7A3E06]">
+          Still waiting for the agent worker to pick this up. In development, run <code className="font-semibold">npm run dev</code>: it starts the web app, the Inngest dev server and the worker together.
+        </p>
       )}
 
       {task.status === 'running' && task.currentStep && (
@@ -331,6 +354,9 @@ export function TaskRow({
             </div>
           )}
           {artifacts.length > 0 && <ArtifactGrid artifacts={artifacts} />}
+          {drafts.length > 0 && <DraftList drafts={drafts} />}
+          {research.length > 0 && <ResearchList items={research} />}
+          {sources.length > 0 && research.length === 0 && <SourceList sources={sources} />}
           {history.length > 0 && <RunHistory runs={history} />}
         </div>
       )}
@@ -375,5 +401,121 @@ function RunHistory({ runs }: { runs: TaskRun[] }) {
         ))}
       </ol>
     </div>
+  );
+}
+
+const sectionLabel = 'mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#20212A]/40';
+
+/** Drafts the Creator saved for this task: platform, text, hashtags and images. */
+function DraftList({ drafts }: { drafts: Draft[] }) {
+  return (
+    <div>
+      <p className={sectionLabel}>Drafts saved ({drafts.length})</p>
+      <ul className="space-y-2">
+        {drafts.map((d) => (
+          <li key={d.id} className="rounded-lg bg-[#FAF9FD] p-2.5 ring-1 ring-[#20212A]/[0.05]">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-[#20212A]">
+              <span className="rounded bg-white px-1.5 py-0.5 text-[10px] uppercase text-[#20212A]/55 ring-1 ring-[#20212A]/10">{d.platform}</span>
+              <span className="truncate">{d.title}</span>
+            </p>
+            <p className="mt-1.5 line-clamp-6 whitespace-pre-wrap text-xs leading-relaxed text-[#20212A]/75">{d.body}</p>
+            {d.hashtags.length > 0 && <p className="mt-1 text-[11px] text-[#2F6FDB]">{d.hashtags.join(' ')}</p>}
+            {d.imageUrls.length > 0 && (
+              <div className="mt-2 flex gap-1.5">
+                {d.imageUrls.slice(0, 4).map((url) => (
+                  <a key={url} href={url} target="_blank" rel="noreferrer" className="block size-14 overflow-hidden rounded-md ring-1 ring-[#20212A]/10">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- ImageKit URL */}
+                    <img src={url.includes('imagekit.io') ? `${url}${url.includes('?') ? '&' : '?'}tr=w-160` : url} alt="" className="size-full object-cover" loading="lazy" />
+                  </a>
+                ))}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Research the agent saved for this task, with its sources. */
+function ResearchList({ items }: { items: ResearchItem[] }) {
+  return (
+    <div>
+      <p className={sectionLabel}>Research saved ({items.length})</p>
+      <ul className="space-y-2">
+        {items.map((r) => (
+          <li key={r.id} className="rounded-lg bg-[#FAF9FD] p-2.5 text-xs ring-1 ring-[#20212A]/[0.05]">
+            <p className="font-semibold text-[#20212A]">{r.title}</p>
+            <p className="mt-1 text-[#20212A]/70">{r.summary}</p>
+            {r.findings.length > 0 && (
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[#20212A]/70">
+                {r.findings.slice(0, 6).map((f, i) => (
+                  <li key={i}>{f}</li>
+                ))}
+              </ul>
+            )}
+            {r.sources.length > 0 && <SourceList sources={r.sources} compact />}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SourceList({ sources, compact = false }: { sources: { url: string; title: string | null }[]; compact?: boolean }) {
+  return (
+    <div className={compact ? 'mt-1.5' : ''}>
+      {!compact && <p className={sectionLabel}>Sources</p>}
+      <ul className="space-y-0.5">
+        {sources.slice(0, 10).map((src) => (
+          <li key={src.url} className="truncate text-[11px]">
+            <a href={src.url} target="_blank" rel="noreferrer" className="text-[#2F6FDB] hover:underline">
+              {src.title || src.url}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Deletes a plan and everything saved for it, after confirmation. */
+function DeletePlanButton({ goal, busy, onConfirm }: { goal: string; busy: boolean; onConfirm: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <AlertDialog.Root open={open} onOpenChange={setOpen}>
+      <AlertDialog.Trigger
+        disabled={busy}
+        aria-label="Delete this plan"
+        title="Delete this plan"
+        className="flex size-7 items-center justify-center rounded-lg text-[#20212A]/35 transition hover:bg-[#FFF4F4] hover:text-[#B42318] disabled:opacity-40"
+      >
+        {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+      </AlertDialog.Trigger>
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-[#14151B]/50 backdrop-blur-sm transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+        <AlertDialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-3xl bg-white p-6 shadow-2xl outline-none transition-[opacity,scale] duration-150 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0">
+          <AlertDialog.Title className="text-lg font-bold text-[#20212A]">Delete this plan?</AlertDialog.Title>
+          <AlertDialog.Description className="mt-2 text-sm text-[#20212A]/60">
+            “{goal}” and everything saved for it (tasks, results, drafts, research, images’ records and activity) will be removed for good. Chat messages stay.
+          </AlertDialog.Description>
+          <div className="mt-6 flex justify-end gap-2">
+            <AlertDialog.Close className="inline-flex h-10 items-center rounded-xl border border-[#20212A]/10 bg-white px-4 text-sm font-medium text-[#20212A] transition hover:bg-[#F7F6FA]">
+              Keep it
+            </AlertDialog.Close>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onConfirm();
+              }}
+              className="inline-flex h-10 items-center rounded-xl bg-[#B42318] px-4 text-sm font-semibold text-white transition hover:brightness-110 active:scale-[0.98]"
+            >
+              Delete
+            </button>
+          </div>
+        </AlertDialog.Popup>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }

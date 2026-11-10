@@ -6,6 +6,7 @@ import { ARTIFACT_TYPES, type ArtifactDraft } from '@/lib/orchestration/types';
 import { consultMaster } from '@/lib/ai/master-review';
 import { ctxOf } from '../context';
 import { reportStep } from '../sandbox-access';
+import { pendingUpdates } from '../guidance';
 
 // Tools every agent has for talking to the rest of the system:
 //   request_user_action  pause for the user (needs approval, so the run is interrupted and saved)
@@ -61,6 +62,11 @@ export const reportResultTool = tool({
   parameters: reportParams,
   execute: async (args, runContext) => {
     const ctx = ctxOf(runContext);
+    // Information the user added while the agent worked must be in the result: send it back first.
+    const updates = await pendingUpdates(ctx, true);
+    if (updates) {
+      return `Not sent yet. ${updates}\n\nUpdate your work to reflect this, then call report_result again.`;
+    }
     let data: unknown = null;
     if (args.data_json) {
       try {

@@ -2,9 +2,9 @@ import 'server-only';
 import { Agent, assistant, run, tool, user, type AgentInputItem } from '@openai/agents';
 import { z } from 'zod';
 import type { AgentSettings } from '@/lib/agent-settings';
-import { REPEAT_UNITS, SPECIALIST_IDS, type PlanWithTasks } from '@/lib/orchestration/types';
+import { BROWSING_MODES, REPEAT_UNITS, SPECIALIST_IDS, type PlanWithTasks } from '@/lib/orchestration/types';
 import { getTask } from '@/lib/orchestration/store';
-import { answerQuestion, approvePlan, cancelPlan, rerunTask, startPlan, type ActionResult } from '@/lib/orchestration/service';
+import { addTaskInfo, answerQuestion, approvePlan, cancelPlan, rerunTask, startPlan, type ActionResult } from '@/lib/orchestration/service';
 import { AGENT_MODEL, getOpenAIClient } from './openai-client';
 import { buildMasterInstructions } from './agent-instructions';
 import type { ChatTurn } from './agents';
@@ -67,6 +67,10 @@ const createPlanTool = tool({
             })
             .nullable()
             .describe('For recurring work only (e.g. a weekly report); null for one-off tasks.'),
+          browsing: z
+            .enum(BROWSING_MODES)
+            .nullable()
+            .describe('required: needs current information from the web (trends, live accounts, competitors, news). off: the user said not to browse. auto (or null): the agent decides.'),
         }),
       )
       .min(1),
@@ -87,6 +91,7 @@ const createPlanTool = tool({
         dependsOn: t.depends_on,
         runAt,
         repeat: t.repeat ? { every: t.repeat.every, unit: t.repeat.unit, until, count: t.repeat.count } : null,
+        browsing: t.browsing,
       });
     }
     const result = await startPlan(ctx.uid, {
@@ -134,6 +139,18 @@ const answerTool = tool({
   execute: async ({ task_id, answer }, runContext) => report(await answerQuestion(ctxOf(runContext).uid, task_id, answer)),
 });
 
+const addInfoTool = tool({
+  name: 'add_task_info',
+  description:
+    "Add information the user gave about work that's already assigned (a detail, a correction, a preference, a link) to that existing task. Never create a new plan or task for it. The agent gets it right away if it's working, in its prompt if it hasn't started, and a finished task is redone with it.",
+  parameters: z.object({
+    task_id: z.string().describe('The existing task the information is for.'),
+    info: z.string().describe("The user's information, complete and self-contained (the agent can't see this chat)."),
+    browsing: z.enum(BROWSING_MODES).nullable().describe('Set only if the user changed whether the agent should use the web for this task; otherwise null.'),
+  }),
+  execute: async ({ task_id, info, browsing }, runContext) => report(await addTaskInfo(ctxOf(runContext).uid, task_id, info, browsing)),
+});
+
 const rerunTool = tool({
   name: 'rerun_task',
   description: "Redo a finished or failed task, with the user's feedback if they gave any. Finished tasks that built on it run again too.",
@@ -160,7 +177,7 @@ function getMaster() {
     master = new Agent<MasterRunContext>({
       name: 'Master Agent',
       instructions: (rc) => buildMasterInstructions(rc.context),
-      tools: [createPlanTool, approvePlanTool, cancelPlanTool, answerTool, rerunTool, outputTool],
+      tools: [createPlanTool, approvePlanTool, cancelPlanTool, answerTool, addInfoTool, rerunTool, outputTool],
       ...(AGENT_MODEL ? { model: AGENT_MODEL } : {}),
     });
   }

@@ -70,7 +70,7 @@ export function DashboardHeader({ user, campaignName }: { user: HeaderUser; camp
         </button>
 
         <Link
-          href="/dashboard/posts"
+          href="/dashboard/posts/new"
           className="hidden h-11 shrink-0 items-center gap-2 rounded-2xl bg-[#20212A] px-4 text-sm font-semibold text-white shadow-[0_10px_20px_-10px_rgba(32,33,42,0.7)] transition hover:bg-[#33343f] active:scale-[0.98] sm:flex"
         >
           <Plus className="size-4" /> New post

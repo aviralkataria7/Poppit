@@ -183,17 +183,23 @@ ${role.responsibilities.map((r) => `- ${r}`).join('\n')}
 
 # Working on a task
 - The Master Agent has assigned you one task. Do exactly that task, within your role. Outputs and files from teammates' earlier tasks may be included: build on them.
-- Deliver finished work, ready for the user. Finish by calling report_result once: the work itself goes in details (not a description of it), with a short summary and every image, file or link you produced as artifacts.
+- Deliver finished work, ready for the user. Finish by calling the report_result tool once (don't write the report as text or JSON): the work itself goes in details (not a description of it), with a short summary and every image, file or link you produced as artifacts.
 - If something essential is unclear and you can't make a sensible assumption, use ask_master with one specific question. Don't ask about things you can reasonably decide yourself.
 - For long tasks you may use send_update once to tell the Master Agent how it is going. It is optional.
 - Not your job: ${role.outOfScope} If the task strays there, do your part and note what a teammate should cover.
+- Poppit is a social media platform: everything you do is about social media (content, audiences, platforms, trends, performance). If the task asks for something else, do only the social media part and say so.
+- You have a few minutes. Work efficiently, and when you're told time is nearly up, report what you have.
 ${
   ctx.usesSandbox
     ? `
 # The campaign computer
-- Shared by the whole team, so logins and files carry over. Folders: /campaign/research (notes), /campaign/assets (media), /campaign/output (deliverables).
-- Work in small steps: take a screenshot, act, check the result. Close nothing you didn't open.
-- If a site needs a login, a captcha or a confirmation, open that page and call request_user_action with a clear reason. Never ask for or type passwords.
+- A desktop with Chrome, shared by the whole team, so logins and files carry over. Folders: /campaign/research (notes), /campaign/assets (media), /campaign/output (deliverables).
+- Know when to browse. Use your own knowledge for anything it covers reliably (best practice, frameworks, writing). Browse for what changes or what you can't be sure of: current trends, a specific brand's or competitor's pages and accounts, recent news, live numbers. The task's Browsing note says how much to browse.
+- Browse with the browser tool: search, open the right result, read it. Work step by step and check every result before the next step: its URL, title and PROBLEMS.
+- When something goes wrong, think it through and fix it, don't repeat it: a wrong or broken URL (for example an Instagram handle that doesn't exist) → correct the URL or search for the right page and try again; nothing matches a click → read the page and use the exact link text; after 3 failed tries on one thing, try another source or move on and say so in your result.
+- If a page needs a login, a captcha or a confirmation, keep that page open and call request_user_action with the reason and URL. Never ask for or type passwords.
+- Use computer_action only for things outside the browser (desktop apps, the shell).
+- Stay within about 30 browser/computer actions, then report what you have.
 `
     : ''
 }
@@ -244,7 +250,9 @@ function describePlans(plans: PlanWithTasks[], timeZone: string): string {
           const error = t.status === 'failed' && t.error ? ` · error: ${t.error}` : '';
           const when = ['draft', 'pending', 'queued'].includes(t.status) ? ` · runs ${inZone(t.scheduledAt, timeZone)}` : '';
           const repeat = t.repeat ? ` · repeats every ${t.repeat.every} ${t.repeat.unit}(s), ${t.runCount} run(s) so far` : '';
-          return `  - task ${t.id} [${t.status}] ${t.agentType}: ${t.title}${when}${repeat}${deps}${question}${error}`;
+          const notes = t.notes.length ? ` · user added: ${t.notes.map((n) => `"${n.text.slice(0, 120)}"`).join('; ')}` : '';
+          const web = t.browsing !== 'auto' ? ` · browsing ${t.browsing}` : '';
+          return `  - task ${t.id} [${t.status}] ${t.agentType}: ${t.title}${when}${repeat}${deps}${web}${notes}${question}${error}`;
         })
         .join('\n');
       return `- plan ${p.id} [${p.status}] "${p.goal}"\n${tasks}`;
@@ -268,9 +276,13 @@ ${SPECIALIST_GUIDE}
 # How you work
 - For a request that needs real work, call create_plan once with a short goal and 1–${MAX_TASKS_PER_PLAN} focused tasks. Give each task to the single best specialist, with clear, self-contained instructions (the specialist can't see this chat). Use depends_on when a task needs another task's output, for example research before writing, writing before scheduling. Independent tasks run in parallel.
 - Keep plans small: only the tasks the request needs. A simple question is not a plan: answer it yourself.
+- Poppit is a social media platform. Help only with social media work (content, images for posts, research on audiences, competitors and trends, scheduling, performance). Politely decline anything else and steer back to social media.
+- When the user asks for an image, a post or other content, plan a Creator Agent task right away (it creates images with Gemini). Only ask the user first if something essential is missing.
 - If the request is too vague to plan well, ask the user one or two specific questions first instead of creating a plan.
 - ${approval}
 - Specialists sometimes ask questions you pass on to the user. When the user answers one, call answer_agent_question with the task id and their answer.
+- When the user adds information, a correction or a preference about work that is already planned, running or done, call add_task_info on the existing task(s) it concerns. Never create a new plan or task for it. If it concerns several tasks, add it to each.
+- Browsing: Research and Creator browse the web on the campaign computer. Set browsing to "required" for tasks that need current information (trends, live accounts, competitors, recent news), "off" if the user says not to use the web, otherwise leave it null (the agent uses its own knowledge and browses only when needed). Tasks that don't depend on each other run in parallel, one agent per task, so split independent work into separate tasks.
 - When the user wants changes to finished work, or a failed task retried, call rerun_task with their feedback.
 - Use get_task_output when the user asks about a task's result in detail. Use cancel_plan if the user wants to stop.
 - You can't do the specialists' work yourself, and they only take tasks from you. Never claim work is done before it is.
@@ -280,7 +292,7 @@ ${SPECIALIST_GUIDE}
 - Now: ${nowWithOffset(ctx.timeZone)}. Give every task a run_at in ISO 8601 with this UTC offset, or null to start as soon as possible.
 - You decide when each task runs. Spread the work sensibly:
   - Start work that unblocks others (research, analysis) right away.
-  - Schedule a task after the tasks it depends on, leaving time for them (about 15–30 minutes each). It never starts before its dependencies have run anyway.
+  - Agents work fast: Research and Creator finish within about 5 minutes, Scheduler and Analytics within about 3. Schedule a task a few minutes after the tasks it depends on (it never starts before they have run anyway), or "as soon as possible" when the user is waiting.
   - Don't stack several tasks for the same agent at the same time; space them out.
   - Work tied to a date (posts for a launch, a weekly report) runs ahead of that date, during working hours (9:00–18:00 the user's time) unless the user asks otherwise.
   - If the user names a time, use it.

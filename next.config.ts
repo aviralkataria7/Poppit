@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/dashboard": ["./office-studio/**/*.json"],
     "/api/office-scene/**": ["./office-studio/**/*.json"],
+    // The in-sandbox browser helper is uploaded from disk (e.g. when "Login now" focuses a tab).
+    "/api/agents/tasks/**": ["./lib/sandbox/assets/**"],
   },
 };
 

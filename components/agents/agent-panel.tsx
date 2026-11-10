@@ -12,7 +12,7 @@ import { ComputerPreview } from './computer-view';
 import type { ChatMessage, ChatState } from './use-agent-chats';
 import { FormattedText } from './formatted-text';
 import { PlanBoard, StatusPill, TaskRow, planProgress } from './plan-board';
-import { focusPlan, planAction } from './use-plans';
+import { focusPlan, planAction, type PlanActionType } from './use-plans';
 
 // The selected agent's workspace, used on the AI Agent page and, when an agent is clicked, on the
 // Overview page.
@@ -55,6 +55,8 @@ type Props = {
   onOpenMaster?: () => void;
   /** The campaign computer, for the Computer tab. */
   computer: { campaignId: string; sandbox: CampaignAgentStatus['sandbox'] | null };
+  /** Fill the parent's height (the AI Agent page): the chat grows to the full height. */
+  fill?: boolean;
 };
 
 type TabValue = 'chat' | 'history' | 'tasks' | 'computer' | 'settings';
@@ -76,6 +78,7 @@ export function AgentPanel({
   onRefreshChat,
   onOpenMaster,
   computer,
+  fill = false,
 }: Props) {
   const { role } = agent;
   const isMaster = variant === 'master';
@@ -83,7 +86,7 @@ export function AgentPanel({
   const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const act = async (planId: string, action: 'approve' | 'cancel') => {
+  const act = async (planId: string, action: PlanActionType) => {
     setBusyPlanId(planId);
     setActionError(null);
     const error = await planAction(planId, action);
@@ -106,7 +109,7 @@ export function AgentPanel({
   ];
 
   return (
-    <section className={cn(card, 'p-5 animate-in fade-in duration-300 sm:p-6')} style={{ '--accent': role.accent, '--tint': role.tint } as CSSProperties}>
+    <section className={cn(card, 'p-5 animate-in fade-in duration-300 sm:p-6', fill && 'flex flex-col lg:h-full lg:min-h-0')} style={{ '--accent': role.accent, '--tint': role.tint } as CSSProperties}>
       <div className="flex items-center gap-3.5">
         <AgentAvatar agent={agent} size={48} />
         <div className="min-w-0 flex-1">
@@ -128,7 +131,7 @@ export function AgentPanel({
         )}
       </div>
 
-      <Tabs.Root value={tab} onValueChange={(v) => setTab(v as TabValue)} className="mt-5">
+      <Tabs.Root value={tab} onValueChange={(v) => setTab(v as TabValue)} className={cn('mt-5', fill && 'flex flex-col lg:min-h-0 lg:flex-1')}>
         <Tabs.List className="relative z-0 flex gap-1 rounded-2xl bg-[#F4F2F9] p-1" aria-label={`${role.name} workspace`}>
           {tabs.map(({ value, label, Icon }) => (
             <Tabs.Tab
@@ -144,7 +147,7 @@ export function AgentPanel({
           <Tabs.Indicator className="absolute left-[var(--active-tab-left)] top-[var(--active-tab-top)] -z-10 h-[var(--active-tab-height)] w-[var(--active-tab-width)] rounded-xl bg-white shadow-sm ring-1 ring-[#20212A]/5 transition-all duration-300" />
         </Tabs.List>
 
-        <Tabs.Panel value="chat" className="mt-4 space-y-3 outline-none">
+        <Tabs.Panel value="chat" className={cn('mt-4 space-y-3 outline-none', fill && 'lg:flex lg:min-h-0 lg:flex-1 lg:flex-col')}>
           {isMaster ? (
             <ActivePlanStrip plan={focusPlan(plans)} busy={busyPlanId !== null} error={actionError} onAction={act} onView={() => setTab('tasks')} />
           ) : (
@@ -159,25 +162,26 @@ export function AgentPanel({
             settings={settings}
             // The Master Agent may have created or changed a plan while replying.
             onReplyDone={isMaster ? onPlansChanged : undefined}
+            fill={fill}
           />
         </Tabs.Panel>
         {isMaster ? (
-          <Tabs.Panel value="tasks" className="mt-4 space-y-3 outline-none">
+          <Tabs.Panel value="tasks" className={cn('mt-4 space-y-3 outline-none', fill && 'lg:min-h-0 lg:flex-1 lg:overflow-y-auto')}>
             {actionError && <p className="rounded-xl bg-[#FFF4F4] px-3 py-2 text-sm text-[#B42318]" role="alert">{actionError}</p>}
             <PlanBoard plans={plans} failed={plansFailed} busyPlanId={busyPlanId} onAction={act} onOpenChat={() => setTab('chat')} />
           </Tabs.Panel>
         ) : (
-          <Tabs.Panel value="history" className="mt-4 outline-none">
+          <Tabs.Panel value="history" className={cn('mt-4 outline-none', fill && 'lg:min-h-0 lg:flex-1 lg:overflow-y-auto')}>
             <HistoryTab agent={agent} chat={chat} plans={plans} onOpenChat={() => setTab('chat')} onOpenMaster={onOpenMaster} />
           </Tabs.Panel>
         )}
-        <Tabs.Panel value="computer" className="mt-4 outline-none">
+        <Tabs.Panel value="computer" className={cn('mt-4 outline-none', fill && 'lg:min-h-0 lg:flex-1 lg:overflow-y-auto')}>
           <ComputerPreview campaignId={computer.campaignId} sandbox={computer.sandbox} agentName={role.name} />
           <p className="mt-3 text-xs text-[#20212A]/45">
             One computer per campaign, shared by the whole team, so logins and files carry over. It sleeps after a few idle minutes and wakes when needed.
           </p>
         </Tabs.Panel>
-        <Tabs.Panel value="settings" className="mt-4 outline-none">
+        <Tabs.Panel value="settings" className={cn('mt-4 outline-none', fill && 'lg:min-h-0 lg:flex-1 lg:overflow-y-auto')}>
           <SettingsTab agent={agent} settings={settings} onSave={onSettings} />
         </Tabs.Panel>
       </Tabs.Root>
@@ -197,7 +201,7 @@ function ActivePlanStrip({
   plan: PlanWithTasks | null;
   busy: boolean;
   error: string | null;
-  onAction: (planId: string, action: 'approve' | 'cancel') => void;
+  onAction: (planId: string, action: PlanActionType) => void;
   onView: () => void;
 }) {
   if (!plan) return null;
@@ -296,9 +300,11 @@ type ChatTabProps = {
   settings: AgentSettings;
   /** Called after each reply finishes (successfully or not). */
   onReplyDone?: () => void;
+  /** Grow to the available height instead of a fixed one. */
+  fill?: boolean;
 };
 
-function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onReplyDone }: ChatTabProps) {
+function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onReplyDone, fill = false }: ChatTabProps) {
   const { role } = agent;
   const { messages, status, hasMore, cursor, olderStatus } = chat;
   const ready = status === 'ready';
@@ -425,7 +431,7 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
   };
 
   return (
-    <div className="flex h-[440px] flex-col overflow-hidden rounded-3xl bg-[#FAF9FD] ring-1 ring-[#20212A]/[0.04]">
+    <div className={cn('flex h-[440px] flex-col overflow-hidden rounded-3xl bg-[#FAF9FD] ring-1 ring-[#20212A]/[0.04]', fill && 'lg:h-auto lg:min-h-[320px] lg:flex-1')}>
       <div
         ref={listRef}
         onScroll={(e) => {
@@ -448,7 +454,7 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
               <Bubble agent={agent} from="agent" text={role.greeting} />
             )}
             {messages.map((m) => (
-              <Bubble key={m.id} agent={agent} from={m.from} text={m.text} at={m.at} error={m.error} kind={m.kind} />
+              <Bubble key={m.id} agent={agent} from={m.from} text={m.text} at={m.at} error={m.error} kind={m.kind} attachments={m.attachments} />
             ))}
             {phase === 'waiting' && <TypingBubble agent={agent} />}
 
@@ -551,7 +557,8 @@ function OlderMessagesState({ status, onRetry }: { status: ChatState['olderStatu
   );
 }
 
-const KIND_BADGE: Record<'summary' | 'clarification' | 'problem', { label: string; className: string }> = {
+const KIND_BADGE: Record<'summary' | 'clarification' | 'problem' | 'artifact', { label: string; className: string }> = {
+  artifact: { label: '🎨 New image', className: 'bg-[#FFEDE3] text-[#C2410C]' },
   summary: { label: '✓ Results are in', className: 'bg-[#E3F6EE] text-[#0F8A5F]' },
   clarification: { label: 'Needs your answer', className: 'bg-[#FEF3DC] text-[#B45309]' },
   problem: { label: 'Something went wrong', className: 'bg-[#FFF4F4] text-[#B42318]' },
@@ -564,6 +571,7 @@ function Bubble({
   at,
   error,
   kind,
+  attachments,
 }: {
   agent: WorkspaceAgent;
   from: 'agent' | 'user';
@@ -571,6 +579,7 @@ function Bubble({
   at?: number;
   error?: boolean;
   kind?: ChatMessage['kind'];
+  attachments?: ChatMessage['attachments'];
 }) {
   const mine = from === 'user';
   // Notes record something the user did elsewhere (e.g. approved a plan on the task board).
@@ -601,6 +610,7 @@ function Bubble({
         >
           {mine ? text : <FormattedText text={text} />}
         </p>
+        {attachments && attachments.length > 0 && <ImagePreviews images={attachments} />}
         {at && <p className="mt-1 px-1 text-[10px] text-[#20212A]/35">{timeFmt(at)}</p>}
       </div>
     </div>
@@ -616,6 +626,32 @@ function TypingBubble({ agent }: { agent: WorkspaceAgent }) {
           <span key={i} className="size-1.5 animate-bounce rounded-full bg-[var(--accent)] opacity-70" style={{ animationDelay: `${i * 120}ms` }} />
         ))}
       </div>
+    </div>
+  );
+}
+
+/** Small previews of images that came with a message; each opens full size in a new tab. */
+function ImagePreviews({ images }: { images: NonNullable<ChatMessage['attachments']> }) {
+  return (
+    <div className={cn('mt-1.5 grid gap-1.5', images.length === 1 ? 'grid-cols-1' : 'grid-cols-3')}>
+      {images.map((img) => (
+        <a
+          key={img.url}
+          href={img.url}
+          target="_blank"
+          rel="noreferrer"
+          title={img.name}
+          className={cn('group block overflow-hidden rounded-xl bg-[#F4F2F9] ring-1 ring-[#20212A]/[0.06]', images.length === 1 ? 'w-40' : 'aspect-square w-20')}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- ImageKit URLs, resized by ImageKit */}
+          <img
+            src={img.url.includes('imagekit.io') ? `${img.url}${img.url.includes('?') ? '&' : '?'}tr=w-320` : img.url}
+            alt={img.name}
+            loading="lazy"
+            className={cn('w-full object-cover transition-transform duration-300 group-hover:scale-105', images.length === 1 ? 'max-h-48' : 'h-full')}
+          />
+        </a>
+      ))}
     </div>
   );
 }

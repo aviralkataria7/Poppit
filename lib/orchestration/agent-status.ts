@@ -58,7 +58,7 @@ export async function getCampaignAgentStatus(uid: string, campaignId: string): P
       finishedAt: active ? null : task.lastRunAt,
       waitingFor: task.status === 'waiting_for_user' ? task.waitingFor : null,
       error: task.status === 'failed' || task.status === 'expired' ? task.error : null,
-      summary: task.output ? task.output.replace(/[#*_`>]/g, '').split('\n').find((l) => l.trim())?.slice(0, 220) ?? null : null,
+      summary: task.summary ?? (task.output ? task.output.replace(/[#*_`>]/g, '').split('\n').find((l) => l.trim())?.slice(0, 220) ?? null : null),
       artifactCount: task.artifactIds.length,
       artifacts: own.slice(0, 6),
     };

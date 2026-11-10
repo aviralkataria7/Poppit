@@ -66,6 +66,19 @@ function fromWall(wall: Wall, timeZone: string): number {
   return first === second ? first : Math.max(first, second);
 }
 
+/**
+ * The instant when the clock in `timeZone` shows `date` (YYYY-MM-DD) at `time` (HH:mm). Times
+ * skipped by daylight saving move forward. Returns null for invalid input.
+ */
+export function zonedTimeToUtc(date: string, time: string, timeZone: string): number | null {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const t = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!d || !t || !isValidTimeZone(timeZone)) return null;
+  const wall = { year: +d[1], month: +d[2], day: +d[3], hour: +t[1], minute: +t[2], second: 0, ms: 0 };
+  if (wall.month < 1 || wall.month > 12 || wall.day < 1 || wall.day > 31 || wall.hour > 23 || wall.minute > 59) return null;
+  return fromWall(wall, timeZone);
+}
+
 const daysInMonth = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
 
 /** Occurrence `k` of the rule (k = 0 is the anchor). */

@@ -55,13 +55,15 @@ export function focusPlan(plans: PlanWithTasks[] | null): PlanWithTasks | null {
   return plans?.find((p) => p.status === 'running' || p.status === 'needs_input' || p.status === 'awaiting_approval') ?? null;
 }
 
-export async function planAction(planId: string, action: 'approve' | 'cancel'): Promise<string | null> {
+export type PlanActionType = 'approve' | 'cancel' | 'delete';
+
+export async function planAction(planId: string, action: PlanActionType): Promise<string | null> {
   try {
-    const res = await fetch(`/api/agents/plans/${encodeURIComponent(planId)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action }),
-    });
+    const url = `/api/agents/plans/${encodeURIComponent(planId)}`;
+    const res =
+      action === 'delete'
+        ? await fetch(url, { method: 'DELETE' })
+        : await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
     if (res.ok) return null;
     const data = await res.json().catch(() => null);
     return typeof data?.error === 'string' ? data.error : 'Something went wrong.';
