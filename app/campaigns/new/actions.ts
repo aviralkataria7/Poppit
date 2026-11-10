@@ -43,6 +43,9 @@ export async function createCampaign(input: CreateCampaignInput): Promise<{ erro
     name,
     icon: savedIcon,
     officeId: input.officeId,
+    status: 'active',
+    // The shared agent computer (E2B sandbox) is created when an agent first needs it.
+    sandbox: { id: null, state: 'none', lock: null },
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   });

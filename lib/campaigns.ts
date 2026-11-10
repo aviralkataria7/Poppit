@@ -12,6 +12,8 @@ export type Campaign = {
   icon: CampaignIcon;
   officeId: string;
   createdAt: number;
+  /** active (default) → ending (saving files, shutting its computer down) → ended. */
+  status: 'active' | 'ending' | 'ended';
 };
 
 export const CAMPAIGNS = 'campaigns';
@@ -31,6 +33,7 @@ export const listUserCampaigns = cache(async (uid: string): Promise<Campaign[]> 
         icon: d.icon,
         officeId: d.officeId,
         createdAt: d.createdAt?.toMillis?.() ?? 0,
+        status: d.status === 'ending' || d.status === 'ended' ? d.status : 'active',
       };
     })
     .sort((a, b) => a.createdAt - b.createdAt);

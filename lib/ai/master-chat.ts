@@ -1,0 +1,181 @@
+import 'server-only';
+import { Agent, assistant, run, tool, user, type AgentInputItem } from '@openai/agents';
+import { z } from 'zod';
+import type { AgentSettings } from '@/lib/agent-settings';
+import { REPEAT_UNITS, SPECIALIST_IDS, type PlanWithTasks } from '@/lib/orchestration/types';
+import { getTask } from '@/lib/orchestration/store';
+import { answerQuestion, approvePlan, cancelPlan, rerunTask, startPlan, type ActionResult } from '@/lib/orchestration/service';
+import { AGENT_MODEL, getOpenAIClient } from './openai-client';
+import { buildMasterInstructions } from './agent-instructions';
+import type { ChatTurn } from './agents';
+
+// The Master Agent in its chat with the user. It coordinates the team through tools: creating
+// plans (tasks, assignments and dependencies), approving or cancelling them, passing on the
+// user's answers to specialists' questions, rerunning tasks and reading results. The tools call
+// the same orchestration service as the task board.
+
+export type MasterRunContext = {
+  uid: string;
+  campaignId: string | null;
+  campaignName: string | null;
+  userName: string | null;
+  settings: AgentSettings;
+  /** The user's IANA time zone; schedules are planned and shown in it. */
+  timeZone: string;
+  /** Recent plans, newest first, shown to the model so it can track progress. */
+  plans: PlanWithTasks[];
+  /** Ids of plans created during this reply, so one message never starts two plans. */
+  createdPlans: string[];
+};
+
+const ctxOf = (runContext: unknown) => (runContext as { context: MasterRunContext }).context;
+const report = (r: ActionResult) => (r.ok ? r.message : `Couldn't do that: ${r.error}`);
+/** Plan ids the model may act on: plans it can see, or that it created during this reply. */
+const knownPlan = (ctx: MasterRunContext, planId: string) => ctx.createdPlans.includes(planId) || ctx.plans.some((p) => p.id === planId);
+
+/** Parses an ISO 8601 time from the model. Undefined means it couldn't be read. */
+function parseTime(value: string | null): number | null | undefined {
+  if (value === null || value.trim() === '') return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+const createPlanTool = tool({
+  name: 'create_plan',
+  description:
+    "Break the user's request into tasks, assign each one to a specialist and schedule it. A task runs at its run_at time once its dependencies have run. Call once per request.",
+  parameters: z.object({
+    goal: z.string().describe("A short summary of the user's request, e.g. 'Launch week content for the new sneaker'."),
+    tasks: z
+      .array(
+        z.object({
+          key: z.string().describe('A short unique label, e.g. "research". Other tasks list it in depends_on.'),
+          agent: z.enum(SPECIALIST_IDS).describe('The specialist who does this task.'),
+          title: z.string().describe('A short task title.'),
+          instructions: z.string().describe('Complete, self-contained instructions: the specialist cannot see this chat.'),
+          depends_on: z.array(z.string()).describe('Keys of tasks whose output this task needs. Empty if none.'),
+          run_at: z
+            .string()
+            .nullable()
+            .describe('When to run, as ISO 8601 with the UTC offset (e.g. "2026-11-12T09:00:00-05:00"), or null for as soon as possible.'),
+          repeat: z
+            .object({
+              every: z.number().int().describe('Repeat every N units, e.g. 1.'),
+              unit: z.enum(REPEAT_UNITS),
+              until: z.string().nullable().describe('ISO 8601 time to stop repeating, or null.'),
+              count: z.number().int().nullable().describe('Total number of runs, or null.'),
+            })
+            .nullable()
+            .describe('For recurring work only (e.g. a weekly report); null for one-off tasks.'),
+        }),
+      )
+      .min(1),
+  }),
+  execute: async ({ goal, tasks }, runContext) => {
+    const ctx = ctxOf(runContext);
+    if (ctx.createdPlans.length > 0) return 'A plan was already created for this message. Tell the user about it instead of creating another.';
+    const drafts = [];
+    for (const t of tasks) {
+      const runAt = parseTime(t.run_at);
+      const until = t.repeat ? parseTime(t.repeat.until) : null;
+      if (runAt === undefined || until === undefined) return `Couldn't do that: task "${t.key}" has a time that isn't valid ISO 8601.`;
+      drafts.push({
+        key: t.key,
+        agentType: t.agent,
+        title: t.title,
+        instructions: t.instructions,
+        dependsOn: t.depends_on,
+        runAt,
+        repeat: t.repeat ? { every: t.repeat.every, unit: t.repeat.unit, until, count: t.repeat.count } : null,
+      });
+    }
+    const result = await startPlan(ctx.uid, {
+      campaignId: ctx.campaignId,
+      campaignName: ctx.campaignName,
+      userName: ctx.userName,
+      goal,
+      settings: ctx.settings,
+      timeZone: ctx.timeZone,
+      drafts,
+    });
+    if (result.ok) ctx.createdPlans.push(result.planId);
+    return report(result);
+  },
+});
+
+const planIdParams = z.object({ plan_id: z.string() });
+
+const approvePlanTool = tool({
+  name: 'approve_plan',
+  description: 'Start a plan that is waiting for approval. Only call this after the user clearly agrees to the plan.',
+  parameters: planIdParams,
+  execute: async ({ plan_id }, runContext) => {
+    const ctx = ctxOf(runContext);
+    if (!knownPlan(ctx, plan_id)) return 'Unknown plan id.';
+    return report(await approvePlan(ctx.uid, plan_id));
+  },
+});
+
+const cancelPlanTool = tool({
+  name: 'cancel_plan',
+  description: 'Stop an active plan when the user asks. Finished work is kept.',
+  parameters: planIdParams,
+  execute: async ({ plan_id }, runContext) => {
+    const ctx = ctxOf(runContext);
+    if (!knownPlan(ctx, plan_id)) return 'Unknown plan id.';
+    return report(await cancelPlan(ctx.uid, plan_id));
+  },
+});
+
+const answerTool = tool({
+  name: 'answer_agent_question',
+  description: "Pass the user's answer to a specialist that is waiting on a question (a task with status needs_input). The plan then continues.",
+  parameters: z.object({ task_id: z.string(), answer: z.string().describe("The user's answer, in full.") }),
+  execute: async ({ task_id, answer }, runContext) => report(await answerQuestion(ctxOf(runContext).uid, task_id, answer)),
+});
+
+const rerunTool = tool({
+  name: 'rerun_task',
+  description: "Redo a finished or failed task, with the user's feedback if they gave any. Finished tasks that built on it run again too.",
+  parameters: z.object({ task_id: z.string(), feedback: z.string().nullable().describe("What to change, or null for a plain retry.") }),
+  execute: async ({ task_id, feedback }, runContext) => report(await rerunTask(ctxOf(runContext).uid, task_id, feedback)),
+});
+
+const outputTool = tool({
+  name: 'get_task_output',
+  description: "Read a task's full result, to answer the user's questions about it.",
+  parameters: z.object({ task_id: z.string() }),
+  execute: async ({ task_id }, runContext) => {
+    const task = await getTask(ctxOf(runContext).uid, task_id);
+    if (!task) return 'No task with that id.';
+    return task.output ? `[${task.status}] ${task.title}\n\n${task.output}` : `[${task.status}] ${task.title}: no result yet.`;
+  },
+});
+
+let master: Agent<MasterRunContext> | null = null;
+
+function getMaster() {
+  if (!master) {
+    getOpenAIClient();
+    master = new Agent<MasterRunContext>({
+      name: 'Master Agent',
+      instructions: (rc) => buildMasterInstructions(rc.context),
+      tools: [createPlanTool, approvePlanTool, cancelPlanTool, answerTool, rerunTool, outputTool],
+      ...(AGENT_MODEL ? { model: AGENT_MODEL } : {}),
+    });
+  }
+  return master;
+}
+
+/** Streams the Master Agent's reply. Tool calls run between text chunks. */
+export async function streamMasterReply(history: ChatTurn[], context: MasterRunContext, signal?: AbortSignal): Promise<ReadableStream<string>> {
+  const input: AgentInputItem[] = history.map((turn) => (turn.role === 'user' ? user(turn.content) : assistant(turn.content)));
+  const result = await run(getMaster(), input, {
+    stream: true,
+    context,
+    signal,
+    // Room for a couple of tool calls (e.g. answer a question, then read a result) plus the reply.
+    maxTurns: 6,
+  });
+  return result.toTextStream() as unknown as ReadableStream<string>;
+}

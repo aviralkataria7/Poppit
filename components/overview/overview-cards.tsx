@@ -10,6 +10,7 @@ import type { Office } from '@/lib/offices';
 import type { Overview, Platform } from '@/lib/overview';
 import { CampaignIconView } from '@/components/campaign/campaign-icons';
 import { DateBadge, LocalTime } from './local-time';
+import { EndCampaignButton } from './end-campaign-button';
 
 // ---------- shared ----------
 
@@ -160,6 +161,10 @@ export function CampaignStatusCard({ campaign, office, overview }: { campaign: C
             );
           })}
         </ul>
+      </div>
+
+      <div className="mt-4 flex justify-end border-t border-[#20212A]/[0.05] pt-3">
+        <EndCampaignButton campaignId={campaign.id} campaignName={campaign.name} status={campaign.status} />
       </div>
     </section>
   );
