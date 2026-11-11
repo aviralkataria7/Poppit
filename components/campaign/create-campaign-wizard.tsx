@@ -4,7 +4,6 @@ import { useId, useRef, useState, useTransition } from 'react';
 import Image from 'next/image';
 import { ArrowLeft, ArrowRight, Check, ImageUp, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { Office } from '@/lib/offices';
 import { createCampaign } from '@/app/campaigns/new/actions';
 import { CampaignIconView, PRESET_ICONS, type CampaignIcon } from '@/components/campaign/campaign-icons';
 import { FormError, PrimaryButton, SecondaryButton } from '@/components/auth/auth-ui';
@@ -35,44 +34,13 @@ async function toIconDataUrl(file: File): Promise<string> {
   }
 }
 
-function Stepper({ step }: { step: 1 | 2 }) {
-  const steps = ['Campaign details', 'Choose your office'];
-  return (
-    <ol className="flex items-center gap-3 text-sm">
-      {steps.map((label, i) => {
-        const n = i + 1;
-        const done = step > n;
-        const active = step === n;
-        return (
-          <li key={label} className="flex items-center gap-3">
-            {i > 0 && <span className={cn('h-0.5 w-8 rounded-full transition-colors sm:w-14', step > i ? 'bg-[#20212A]' : 'bg-[#20212A]/15')} />}
-            <span className="flex items-center gap-2" aria-current={active ? 'step' : undefined}>
-              <span
-                className={cn(
-                  'flex size-7 items-center justify-center rounded-full text-xs font-semibold transition-colors',
-                  done || active ? 'bg-[#20212A] text-white' : 'bg-[#20212A]/10 text-[#20212A]/50'
-                )}
-              >
-                {done ? <Check className="size-4" /> : n}
-              </span>
-              <span className={cn('hidden font-medium sm:inline', active ? 'text-[#20212A]' : 'text-[#20212A]/50')}>{label}</span>
-            </span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-export function CreateCampaignWizard({ offices }: { offices: Office[] }) {
+export function CreateCampaignWizard() {
   const ids = useId();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState('');
   const [icon, setIcon] = useState<CampaignIcon>({ type: 'preset', key: 'rocket' });
   const [upload, setUpload] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [officeId, setOfficeId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -100,40 +68,27 @@ export function CreateCampaignWizard({ offices }: { offices: Office[] }) {
     setIcon({ type: 'preset', key: 'rocket' });
   }
 
-  function goNext(e?: React.FormEvent) {
+  // One step: every campaign works in the same AI agent office.
+  function submit(e?: React.FormEvent) {
     e?.preventDefault();
-    if (nameValid) setStep(2);
-  }
-
-  function submit() {
-    if (!officeId) return;
+    if (!nameValid || pending) return;
     setError(null);
     startTransition(async () => {
-      const result = await createCampaign({ name: trimmed, icon, officeId });
+      const result = await createCampaign({ name: trimmed, icon });
       if (result?.error) setError(result.error);
     });
   }
 
-  const selectedOffice = offices.find((o) => o.id === officeId);
-
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 sm:py-12">
-      <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-sm font-medium text-[#A98BFF]">Step {step} of 2</p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-[#20212A] sm:text-4xl">
-            {step === 1 ? 'Create your campaign' : 'Pick an AI agent office'}
-          </h1>
-          <p className="mt-2 text-[#20212A]/60">
-            {step === 1 ? 'Give it a name and an icon so your team can spot it.' : 'This is where your AI agents will work on your campaign.'}
-          </p>
-        </div>
-        <Stepper step={step} />
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold tracking-tight text-[#20212A] sm:text-4xl">Create your campaign</h1>
+        <p className="mt-2 text-[#20212A]/60">Give it a name and an icon so your team can spot it.</p>
       </div>
 
       <div className="rounded-3xl border border-white/80 bg-white/70 p-5 shadow-[0_20px_60px_-30px_rgba(32,33,42,0.25)] backdrop-blur-xl sm:p-8">
-        {step === 1 ? (
-          <form key="step-1" onSubmit={goNext} className="grid animate-in fade-in slide-in-from-left-4 gap-8 duration-300 lg:grid-cols-[1fr_280px]">
+        {(
+          <form onSubmit={submit} className="grid animate-in fade-in slide-in-from-left-4 gap-8 duration-300 lg:grid-cols-[1fr_280px]">
             <div className="flex flex-col gap-7">
               {/* Name */}
               <div className="flex flex-col gap-2">
@@ -235,87 +190,15 @@ export function CreateCampaignWizard({ offices }: { offices: Office[] }) {
               </div>
             </aside>
 
+            <div className="lg:col-span-2">
+              <FormError>{error}</FormError>
+            </div>
             <div className="flex justify-end border-t border-[#20212A]/8 pt-6 lg:col-span-2">
-              <PrimaryButton type="submit" disabled={!nameValid} className="flex w-full items-center justify-center gap-2 sm:w-44">
-                Next <ArrowRight className="size-4" />
-              </PrimaryButton>
-            </div>
-          </form>
-        ) : (
-          <div key="step-2" className="flex animate-in flex-col gap-6 fade-in slide-in-from-right-4 duration-300">
-            <div className="flex items-center gap-3 rounded-2xl bg-[#20212A]/[0.03] p-3">
-              <CampaignIconView icon={icon} size={40} />
-              <div className="min-w-0">
-                <p className="truncate font-semibold text-[#20212A]">{trimmed}</p>
-                <p className="text-xs text-[#20212A]/50">{selectedOffice ? selectedOffice.name : 'No office selected yet'}</p>
-              </div>
-              <button type="button" onClick={() => setStep(1)} className="ml-auto rounded-lg px-3 py-1.5 text-sm font-medium text-[#20212A]/60 transition hover:bg-white hover:text-[#20212A]">
-                Edit
-              </button>
-            </div>
-
-            {offices.length === 0 ? (
-              <p className="rounded-2xl border border-dashed border-[#20212A]/15 p-10 text-center text-[#20212A]/50">
-                No offices available yet. Add images to <code>public/offices</code>.
-              </p>
-            ) : (
-              <div role="radiogroup" aria-label="AI agent office" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {offices.map((office, i) => {
-                  const selected = office.id === officeId;
-                  return (
-                    <button
-                      key={office.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      title={office.name}
-                      onClick={() => setOfficeId(office.id)}
-                      className={cn(
-                        'group relative overflow-hidden rounded-2xl bg-white text-left shadow-[0_10px_30px_-18px_rgba(32,33,42,0.4)] ring-1 ring-[#20212A]/8 transition outline-none focus-visible:ring-4 focus-visible:ring-[#A98BFF]/50',
-                        selected ? 'ring-[3px] ring-[#20212A]' : 'hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-20px_rgba(32,33,42,0.5)]'
-                      )}
-                    >
-                      <div className="relative aspect-[16/10] overflow-hidden">
-                        {/* Skeleton shown until the image paints over it */}
-                        <div aria-hidden className="absolute inset-0 animate-pulse bg-gradient-to-br from-[#A98BFF]/15 via-[#20212A]/5 to-[#FFCB69]/20" />
-                        <Image
-                          src={office.src}
-                          alt=""
-                          fill
-                          sizes="(min-width: 1024px) 320px, (min-width: 640px) 45vw, 90vw"
-                          priority={i < 3}
-                          className="object-cover transition duration-500 group-hover:scale-[1.04]"
-                        />
-                        <span
-                          className={cn(
-                            'absolute right-3 top-3 flex size-7 items-center justify-center rounded-full border-2 transition',
-                            selected ? 'border-[#20212A] bg-[#20212A] text-white' : 'border-white bg-white/50 text-transparent backdrop-blur'
-                          )}
-                        >
-                          <Check className="size-4" />
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 px-4 py-3">
-                        <span className="truncate font-semibold text-[#20212A]">{office.name}</span>
-                        {selected && <span className="shrink-0 rounded-full bg-[#A98BFF]/15 px-2 py-0.5 text-xs font-medium text-[#6a4fd6]">Selected</span>}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <FormError>{error}</FormError>
-
-            <div className="flex flex-col-reverse gap-3 border-t border-[#20212A]/8 pt-6 sm:flex-row sm:justify-between">
-              <SecondaryButton type="button" onClick={() => setStep(1)} disabled={pending} className="sm:w-36">
-                <ArrowLeft className="size-4" /> Back
-              </SecondaryButton>
-              <PrimaryButton type="button" onClick={submit} disabled={!officeId || pending} className="flex items-center justify-center gap-2 sm:w-52">
+              <PrimaryButton type="submit" disabled={!nameValid || pending} className="flex w-full items-center justify-center gap-2 sm:w-52">
                 {pending ? 'Creating campaign…' : <>Create Campaign <Check className="size-4" /></>}
               </PrimaryButton>
             </div>
-          </div>
+          </form>
         )}
       </div>
     </div>

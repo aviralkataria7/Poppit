@@ -1,16 +1,18 @@
 import 'server-only';
+import { specialistModel, withModel } from '@/lib/ai/models';
 import { Agent, type Tool, type ToolToFinalOutputFunction } from '@openai/agents';
-import { AGENT_MODEL, getOpenAIClient } from '@/lib/ai/openai-client';
+import { getOpenAIClient } from '@/lib/ai/openai-client';
 import { buildTaskInstructions } from '@/lib/ai/agent-instructions';
 import { agentName } from '@/lib/ai/master-review';
 import { SPECIALIST_IDS, type SpecialistId } from '@/lib/orchestration/types';
 import type { AgentTaskContext } from './context';
-import { computerActionTool } from './tools/computer';
 import { fileStorageTool } from './tools/files';
 import { editImageTool, generateImageTool } from './tools/image';
 import { browserTool } from './tools/browser';
 import { platformSearchTool, saveResearchTool } from './tools/research';
 import { contentIdeasTool, saveDraftTool, suggestHashtagsTool, writePostTool } from './tools/content';
+import { listSocialAccountsTool, schedulePostTool } from './tools/publishing';
+import { ANALYTICS_TOOLS } from './tools/analytics';
 import { REPORT_RESULT, askMasterTool, reportResultTool, requestUserActionTool, sendUpdateTool } from './tools/interaction';
 
 // Every specialist is a definition: its own instructions and extra tools on top of the shared ones.
@@ -19,7 +21,7 @@ import { REPORT_RESULT, askMasterTool, reportResultTool, requestUserActionTool, 
 //
 // Shared tools:
 //   all agents      report_result, ask_master, send_update
-//   usesSandbox     browser (Chrome, per-agent tab), computer_action (desktop), file_storage,
+//   usesSandbox     browser (Chrome, per-agent tab), file_storage (E2B only),
 //                   request_user_action
 
 export type AgentDefinition = {
@@ -43,7 +45,7 @@ export const AGENT_DEFINITIONS: Record<SpecialistId, AgentDefinition> = {
     instructions: `# Researching (you have 5 minutes)
 - Start from your own knowledge. Social media best practice, platform mechanics, frameworks and audience psychology you already know: answer from that, without browsing.
 - Go live only when the task needs current or specific facts: trends right now, a brand's or competitor's actual profile and recent posts, current hashtags or sounds, recent news, live numbers. Then:
-  - platform_search on the right platform: web (Bing) for general searches, or youtube, instagram "@handle" / "#tag", tiktok, x, linkedin, reddit, pinterest (google only if web fails: it often shows a human check),
+  - platform_search on the right platform: web (Bing) for general searches, or youtube, instagram "@handle" / "#tag", x, linkedin, reddit, pinterest (google only if web fails: it often shows a human check),
   - open the 2–4 best results with the browser and read them; skip the rest.
 - If a platform needs a login (Instagram, X, LinkedIn, Facebook often do), ask the user with request_user_action only if that platform is essential; otherwise use another source.
 - Save what you learned with save_research (one entry per topic, with the source URLs), then call report_result with the brief.
@@ -63,13 +65,40 @@ export const AGENT_DEFINITIONS: Record<SpecialistId, AgentDefinition> = {
 - Browse only when the content depends on something current (a trend, a sound, the brand's latest posts); otherwise use what you know and teammates' work.
 - Build on teammates' research and drafts when they are provided. Keep it about social media.`,
   },
-  scheduler: { id: 'scheduler', usesSandbox: false, timeBudgetMs: 3 * 60_000 },
-  analytics: { id: 'analytics', usesSandbox: false, timeBudgetMs: 3 * 60_000 },
+  scheduler: {
+    id: 'scheduler',
+    usesSandbox: false,
+    timeBudgetMs: 3 * 60_000,
+    tools: [listSocialAccountsTool, schedulePostTool],
+    instructions: `# Scheduling and publishing (you have 3 minutes)
+- When the task is to schedule or publish posts:
+  1. Call list_social_accounts (it also gives the time now in the user's time zone).
+  2. Call schedule_post once per post, with the teammate's draft_id when there is one (its images come with it), the right account for each platform, and publish_at. "Now", "asap" or "publish it" means publish_at null (it goes out in a couple of minutes).
+  3. Call report_result listing what was scheduled: platform, account, local date and time, and the post.
+- Each scheduled post is saved to the Posts page and published at its time on the user's connected account; the user can edit or reschedule it there.
+- No time given: pick a good time for the platform and audience within the next few days, during the user's daytime, and say why in one line. Space several posts out.
+- Platform rules: YouTube needs exactly one video (no images); Instagram images (up to 10) or one video. Skip a platform the post doesn't fit and say why.
+- If no account is connected for a platform, still call schedule_post (account_id null): the post is saved as a draft with its time on the Posts page. Report that it is saved but not scheduled, and that the user must connect the account in Settings → Integrations. If schedule_post fails, don't retry blindly and don't ask the user: report the error.
+- Never say something is scheduled unless schedule_post confirmed it.
+- When the task is only a posting plan or calendar (not scheduling), plan it without scheduling anything.`,
+  },
+  analytics: {
+    id: 'analytics',
+    usesSandbox: false,
+    timeBudgetMs: 3 * 60_000,
+    tools: ANALYTICS_TOOLS,
+    instructions: `# Analyzing performance (you have 3 minutes)
+- Work from real data: get_analytics_summary for the overview (pick 7, 30 or 90 days to fit the question; scope "campaign" for this campaign's posts, "all" for everything on the accounts), list_top_posts for what worked best, get_post_analytics for how one post grew.
+- Only state numbers the tools returned. Never estimate, round up or invent a metric. When a metric is "not reported" or analytics are pending, say so plainly (numbers sync every few hours, so very recent posts may have none yet).
+- Explain what the numbers mean: what performed best and likely why (format, topic, timing, platform), what didn't, and 2–3 concrete next steps.
+- If no account is connected or there's no published data in the range, report that instead of analyzing; don't ask the user.
+- Call report_result with the headline finding first, the numbers behind it (with the date range and scope), then the recommendations.`,
+  },
 };
 
 export const definitionOf = (id: SpecialistId) => AGENT_DEFINITIONS[id];
 
-const SANDBOX_TOOLS: Tool<AgentTaskContext>[] = [browserTool, computerActionTool, fileStorageTool, requestUserActionTool];
+const SANDBOX_TOOLS: Tool<AgentTaskContext>[] = [browserTool, fileStorageTool, requestUserActionTool];
 
 /**
  * The run ends when report_result was accepted (ctx.result set). If report_result turned the
@@ -98,7 +127,7 @@ export function getTaskAgent(id: SpecialistId): Agent<AgentTaskContext> {
       tools: [...(def.usesSandbox ? SANDBOX_TOOLS : []), ...COMMON_TOOLS, ...(def.tools ?? [])],
       // An accepted report_result ends the run: its result is the deliverable.
       toolUseBehavior: finishOnReport,
-      ...(AGENT_MODEL ? { model: AGENT_MODEL } : {}),
+      ...withModel(specialistModel()),
     });
     registry.set(id, agent);
   }

@@ -2,9 +2,15 @@ import os from 'node:os';
 import { connect } from 'inngest/connect';
 import { inngest } from '@/lib/inngest/client';
 import { agentFunctions } from '@/lib/inngest/agent-tasks';
+import { postFunctions } from '@/lib/inngest/publish-posts';
+import { analyticsFunctions } from '@/lib/inngest/analytics';
 import { resendQueuedTasks } from '@/lib/orchestration/scheduler';
+import { ensurePublishJobs } from '@/lib/posts/publish';
+import { sleepIdleComputers } from '@/lib/sandbox/computer';
 
-// The background worker: runs every agent task (and the cron and campaign-end jobs) outside
+const functions = [...agentFunctions, ...postFunctions, ...analyticsFunctions];
+
+// The background worker: runs every agent task, post publishing (and the cron and campaign-end jobs) outside
 // Next.js. It keeps a connection open to Inngest (the local dev server in development) and Inngest
 // sends it work, so long agent runs and computer sessions aren't bound by request time limits.
 //
@@ -16,20 +22,36 @@ import { resendQueuedTasks } from '@/lib/orchestration/scheduler';
 
 async function main() {
   const connection = await connect({
-    apps: [{ client: inngest, functions: agentFunctions }],
+    apps: [{ client: inngest, functions }],
     instanceId: `agent-worker-${os.hostname()}-${process.pid}`,
     // Agent runs are long and mostly wait on the model and the sandbox; a few at once per worker.
     maxWorkerConcurrency: Number(process.env.WORKER_CONCURRENCY) || 10,
   });
-  console.log(`Agent worker connected (${connection.connectionId}), serving ${agentFunctions.length} functions.`);
+  console.log(`Agent worker connected (${connection.connectionId}), serving ${functions.length} functions.`);
 
-  // Tasks queued while no worker was running never got their event through: send them again.
-  try {
-    const resent = await resendQueuedTasks();
-    if (resent) console.log(`Picked up ${resent} queued task${resent === 1 ? '' : 's'} that had no worker before.`);
-  } catch (error) {
-    console.error('Re-sending queued tasks failed:', error);
-  }
+  // Tasks queued while no worker (or no Inngest dev server) was running never got their event
+  // through: send them again now, and keep checking every minute, so a task never stays stuck in
+  // "Up next" after the dev server or worker restarts. Safe: a run can only start once.
+  const heal = async (olderThanMs: number) => {
+    try {
+      const resent = await resendQueuedTasks({ olderThanMs });
+      if (resent) console.log(`Re-sent ${resent} waiting task${resent === 1 ? '' : 's'} to Inngest.`);
+    } catch (error) {
+      console.error('Re-sending queued tasks failed:', error instanceof Error ? error.message : error);
+    }
+    // Local Chrome browsers idle for a few minutes are closed (their logins are kept).
+    await sleepIdleComputers().catch((error) => console.error('Closing idle browsers failed:', error instanceof Error ? error.message : error));
+    // Scheduled posts due soon (or overdue) get their publish job, in case it was lost.
+    try {
+      const posts = await ensurePublishJobs();
+      if (posts) console.log(`Made sure ${posts} scheduled post${posts === 1 ? ' has' : 's have'} a publish job.`);
+    } catch (error) {
+      console.error('Queuing scheduled posts failed:', error instanceof Error ? error.message : error);
+    }
+  };
+  await heal(0);
+  const timer = setInterval(() => void heal(90_000), 60_000);
+  timer.unref();
   await connection.closed;
   console.log('Agent worker disconnected.');
 }

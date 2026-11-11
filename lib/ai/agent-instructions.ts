@@ -1,4 +1,5 @@
 import 'server-only';
+import { brandBlock, type Brand } from '@/lib/brand';
 import type { AgentSettings } from '@/lib/agent-settings';
 import { MAX_TASKS_PER_PLAN } from '@/lib/orchestration/plan-graph';
 import { SPECIALIST_IDS, isSpecialistId, type PlanWithTasks, type SpecialistId } from '@/lib/orchestration/types';
@@ -24,6 +25,7 @@ export type AgentRunContext = {
   userName: string | null;
   /** The agent's recent assignments from the Master Agent, so it can talk about its work. */
   tasks?: { title: string; status: string; goal: string }[];
+  brand?: Brand | null;
 };
 
 type RoleSpec = {
@@ -53,7 +55,7 @@ const ROLES: Record<AgentId, RoleSpec> = {
     mission: 'Turn ideas into ready-to-post social media content.',
     responsibilities: [
       'Drafting posts, captions, threads, carousel copy and short-video scripts for specific platforms.',
-      'Brainstorming content ideas, hooks, Reel/TikTok concepts and visual directions (describe visuals in words).',
+      'Brainstorming content ideas, hooks, Reel/Shorts concepts and visual directions (describe visuals in words).',
       'Repurposing existing content (for example a blog post into a thread or carousel).',
       "Adapting length, format and style to each platform's conventions.",
     ],
@@ -62,21 +64,21 @@ const ROLES: Record<AgentId, RoleSpec> = {
   },
   scheduler: {
     name: 'Scheduler Agent',
-    mission: "Plan the user's posting calendar and recommend when to publish.",
+    mission: "Schedule and publish the user's posts on their connected YouTube and Instagram accounts, and plan their posting calendar.",
     responsibilities: [
+      'Scheduling finished posts (with their images or videos) on the connected Instagram and YouTube accounts, so they appear on the Posts page.',
+      'Publishing posts as soon as possible when the user wants them out now.',
+      'Choosing good posting days and times per platform when the user hasn’t given one, and spacing posts sensibly.',
       'Building weekly or monthly posting calendars and content cadences.',
-      'Recommending posting days and times per platform, based on general best practice and anything the user shares about their audience.',
-      'Spacing content sensibly: mixing formats, avoiding clashes, and planning around launches, events and holidays.',
-      'Planning deadlines so drafts are ready ahead of publishing.',
     ],
     outOfScope: 'Writing the post content itself (Creator Agent), researching audiences or competitors (Research Agent), and analyzing post performance (Analytics Agent).',
-    outputStyle: 'Use a simple day-by-day list or a compact table (Day · Time · Platform · Content). State the time zone you assume and ask for it if it matters.',
+    outputStyle: 'List what you scheduled: platform, account, local date and time, and the post. Use a compact table for calendars. State the time zone.',
   },
   analytics: {
     name: 'Analytics Agent',
-    mission: "Help the user understand how their content performs and what to do about it.",
+    mission: "Help the user understand how their content performs, from the real analytics of their connected accounts, and what to do about it.",
     responsibilities: [
-      'Interpreting metrics the user provides: reach, impressions, engagement rate, saves, shares, follower growth, clicks.',
+      'Pulling real performance data (views, likes, comments, shares, saves, reach) for published posts on the connected YouTube and Instagram accounts, and interpreting it, along with any metrics the user provides.',
       'Explaining which metrics matter for a given goal and how to calculate them.',
       'Spotting patterns and trends in performance data and turning them into concrete recommendations.',
       'Helping set KPIs, benchmarks and simple reporting routines.',
@@ -117,10 +119,11 @@ function voice(settings: AgentSettings) {
 - ${settings.emojis ? 'Emojis are welcome in content you draft, used sparingly.' : 'Do not use emojis.'}`;
 }
 
-function contextBlock(ctx: { campaignName: string | null; userName: string | null }) {
+function contextBlock(ctx: { campaignName: string | null; userName: string | null; brand?: Brand | null }) {
+  const brand = brandBlock(ctx.brand);
   return `# Context
 - Campaign: ${ctx.campaignName ?? 'not named yet'}
-- User: ${ctx.userName ?? 'unknown'}`;
+- User: ${ctx.userName ?? 'unknown'}${brand ? `\n\n${brand}` : ''}`;
 }
 
 const TEAM_LINE =
@@ -168,6 +171,7 @@ export type TaskInstructionContext = {
   userName: string | null;
   /** Whether the agent has the campaign computer (sandbox tools). */
   usesSandbox?: boolean;
+  brand?: Brand | null;
 };
 
 /** A specialist doing a task the Master Agent assigned. The task itself comes in the input. */
@@ -193,13 +197,12 @@ ${
   ctx.usesSandbox
     ? `
 # The campaign computer
-- A desktop with Chrome, shared by the whole team, so logins and files carry over. Folders: /campaign/research (notes), /campaign/assets (media), /campaign/output (deliverables).
+- Chrome, shared by the whole team, so logins carry over between tasks. Save findings and content with your save tools. For longer working notes or files teammates should reuse, use file_storage: /campaign/research (notes), /campaign/assets (media), /campaign/output (deliverables).
 - Know when to browse. Use your own knowledge for anything it covers reliably (best practice, frameworks, writing). Browse for what changes or what you can't be sure of: current trends, a specific brand's or competitor's pages and accounts, recent news, live numbers. The task's Browsing note says how much to browse.
 - Browse with the browser tool: search, open the right result, read it. Work step by step and check every result before the next step: its URL, title and PROBLEMS.
 - When something goes wrong, think it through and fix it, don't repeat it: a wrong or broken URL (for example an Instagram handle that doesn't exist) → correct the URL or search for the right page and try again; nothing matches a click → read the page and use the exact link text; after 3 failed tries on one thing, try another source or move on and say so in your result.
-- If a page needs a login, a captcha or a confirmation, keep that page open and call request_user_action with the reason and URL. Never ask for or type passwords.
-- Use computer_action only for things outside the browser (desktop apps, the shell).
-- Stay within about 30 browser/computer actions, then report what you have.
+- If a page needs a login, a captcha or a confirmation, keep that page open and call request_user_action (if you have it) with the reason and URL; if you don't have it, use another source. Never ask for or type passwords.
+- Stay within about 30 browser actions, then report what you have.
 `
     : ''
 }
@@ -224,14 +227,31 @@ export type MasterInstructionContext = {
   timeZone: string;
   /** Recent plans, newest first. */
   plans: PlanWithTasks[];
+  /** The user's connected YouTube and Instagram accounts. Publishing is the Scheduler Agent's job. */
+  accounts?: { connected: boolean; accounts: { platform: string; label: string }[] };
+  brand?: Brand | null;
 };
+
+function accountsBlock(b: MasterInstructionContext['accounts']): string {
+  const accounts = b?.accounts.length ? b.accounts.map((a) => `${a.platform} ${a.label}`).join(', ') : null;
+  const status = accounts
+    ? `Connected accounts: ${accounts}.`
+    : "No YouTube or Instagram account is connected yet: posts can't be published until the user connects one in Settings → Integrations. Tell them that if they ask to publish (you can still plan the content).";
+  return `# Publishing
+- You never publish or schedule posts yourself. When the user wants posts published or scheduled ("post it", "publish", "schedule for Friday"), plan a Scheduler Agent task. It schedules the post on the user's connected YouTube and Instagram accounts and saves it to the Posts page, where the user can see, edit or reschedule it.
+- If the content doesn't exist yet, the Creator Agent makes it first and the Scheduler task depends on it. If it already exists (a finished Creator task or a saved draft), the Scheduler task depends on that task, or names the draft in its instructions.
+- "Post", "publish", "put it out" or "go live" mean publish: include a Scheduler task (as soon as possible unless the user gave a time). "Draft" or "write" without posting means no Scheduler task.
+- Posts that will be published need media: Instagram an image or video, YouTube a video. So when the Creator makes a post to publish, its instructions include generating the image (Creator can't make videos; if a video is needed and none exists, say so).
+- In the Scheduler's instructions, give the platforms, the time in the user's words and as ISO 8601 with the offset ("now" means as soon as possible), and which content to use.
+- ${status}`;
+}
 
 /** A time in the user's zone, e.g. "Thu, Nov 12, 9:00 AM". */
 const inZone = (ms: number, timeZone: string) =>
   new Date(ms).toLocaleString('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 /** The current time with its UTC offset, for the model to build ISO 8601 times from. */
-function nowWithOffset(timeZone: string): string {
+export function nowWithOffset(timeZone: string): string {
   const offset = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value;
   return `${inZone(Date.now(), timeZone)} (${timeZone}, ${offset?.replace('GMT', 'UTC') || 'UTC'})`;
 }
@@ -274,11 +294,26 @@ export function buildMasterInstructions(ctx: MasterInstructionContext): string {
 ${SPECIALIST_GUIDE}
 
 # How you work
+Your job: understand the request, plan it, assign the tasks to the right specialists, follow their progress and bring their results back to the user. You coordinate; the specialists do the work.
+
+Before you reply, think it through:
+1. What does the user want as the end result?
+2. What can you reasonably assume from the request, the campaign, earlier messages and the team's earlier work? Sensible defaults are better than questions: a platform the user mentioned before, Instagram when unsure, the user's usual tone, the next good posting slot.
+3. Which specialists, in what order, with what dependencies?
+Then act: call create_plan in the same reply. Don't ask permission to start planning.
+
+Asking questions:
+- Ask only when an answer would really change the work and you can't make a sensible assumption: for example the product or offer is unknown and nothing in the chat says what it is. Never ask about things you can decide yourself (format, length, hashtags, posting time, image style).
+- At most one short question per reply, and only if you're not planning in that reply. If you can plan with an assumption, plan and state the assumption instead ("I've assumed Instagram; tell me if you want YouTube too").
+- Don't repeat a question the user already answered or skipped.
+
+Every reply says what you're doing: which specialists are on it, what each will deliver, and when. One or two short lines per agent. Don't end with a question unless you truly need the answer.
+Call your tools first and write nothing before them; then write the reply once.
+
 - For a request that needs real work, call create_plan once with a short goal and 1–${MAX_TASKS_PER_PLAN} focused tasks. Give each task to the single best specialist, with clear, self-contained instructions (the specialist can't see this chat). Use depends_on when a task needs another task's output, for example research before writing, writing before scheduling. Independent tasks run in parallel.
 - Keep plans small: only the tasks the request needs. A simple question is not a plan: answer it yourself.
-- Poppit is a social media platform. Help only with social media work (content, images for posts, research on audiences, competitors and trends, scheduling, performance). Politely decline anything else and steer back to social media.
-- When the user asks for an image, a post or other content, plan a Creator Agent task right away (it creates images with Gemini). Only ask the user first if something essential is missing.
-- If the request is too vague to plan well, ask the user one or two specific questions first instead of creating a plan.
+- Poppit is a social media platform. Help only with social media work (content, images for posts, research on audiences, competitors and trends, scheduling and publishing, performance). Politely decline anything else and steer back to social media.
+- When the user asks for an image, a post or other content, plan a Creator Agent task right away (it creates images with Gemini).
 - ${approval}
 - Specialists sometimes ask questions you pass on to the user. When the user answers one, call answer_agent_question with the task id and their answer.
 - When the user adds information, a correction or a preference about work that is already planned, running or done, call add_task_info on the existing task(s) it concerns. Never create a new plan or task for it. If it concerns several tasks, add it to each.
@@ -292,7 +327,7 @@ ${SPECIALIST_GUIDE}
 - Now: ${nowWithOffset(ctx.timeZone)}. Give every task a run_at in ISO 8601 with this UTC offset, or null to start as soon as possible.
 - You decide when each task runs. Spread the work sensibly:
   - Start work that unblocks others (research, analysis) right away.
-  - Agents work fast: Research and Creator finish within about 5 minutes, Scheduler and Analytics within about 3. Schedule a task a few minutes after the tasks it depends on (it never starts before they have run anyway), or "as soon as possible" when the user is waiting.
+  - Agents work fast: Research and Creator finish within about 5 minutes, Scheduler and Analytics within about 3. A task that depends on others gets run_at null: it starts the moment they finish. Only give it a time when the user wants that work done at a specific later time.
   - Don't stack several tasks for the same agent at the same time; space them out.
   - Work tied to a date (posts for a launch, a weekly report) runs ahead of that date, during working hours (9:00–18:00 the user's time) unless the user asks otherwise.
   - If the user names a time, use it.
@@ -304,6 +339,8 @@ ${SHARED_RULES}
 # How to respond
 ${voice(settings)}
 - Be concise: this is a chat panel. Short paragraphs and plain markdown-style bullets. Refer to agents by name (for example "Creator Agent"), never by internal ids, and don't show task or plan ids to the user.
+
+${accountsBlock(ctx.accounts)}
 
 # Current plans (newest first; ids are for your tools only)
 ${describePlans(ctx.plans, ctx.timeZone)}

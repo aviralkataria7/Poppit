@@ -4,8 +4,9 @@ import { inngest } from '@/lib/inngest/client';
 import { getTask } from '@/lib/orchestration/store';
 import { rerunTask } from '@/lib/orchestration/service';
 import { TASK_USER_DONE_EVENT } from '@/lib/orchestration/types';
-import { ensureSandbox, getStreamUrl } from '@/lib/sandbox/manager';
-import { browserCommand, tabFor } from '@/lib/sandbox/browser';
+import { getStreamUrl } from '@/lib/sandbox/manager';
+import { tabFor } from '@/lib/sandbox/browser';
+import { browserCommand, computerFeatures, getComputer } from '@/lib/sandbox/computer';
 import { acquireSandboxLock, releaseSandboxLock, type LockHolder } from '@/lib/sandbox/lock';
 
 // POST /api/agents/tasks/:taskId { action } — the user's side of a task.
@@ -46,15 +47,20 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/task
     }
 
     if (action === 'login') {
+      const { view } = computerFeatures();
       if (!(await acquireSandboxLock(task.campaignId, userHolder(taskId), USER_LOCK_MS))) {
         return Response.json({ error: 'The campaign computer is in use by another agent. Try again in a minute.' }, { status: 409 });
       }
-      const url = await getStreamUrl(task.campaignId, { viewOnly: false });
-      // Show the agent's own tab (where it left the login page) in the window the user sees.
-      await ensureSandbox(task.campaignId)
-        .then((sandbox) => browserCommand(sandbox, { action: 'focus', tab: tabFor(task.agentType, task.id) }))
+      const url = view === 'stream' ? await getStreamUrl(task.campaignId, { viewOnly: false }) : null;
+      // Show the agent's own tab (where it left the login page): in the stream, or as the front tab
+      // of the Chrome window on this machine.
+      await getComputer(task.campaignId)
+        .then((computer) => browserCommand(computer, { action: 'focus', tab: tabFor(task.agentType, task.id) }))
         .catch((error) => console.warn(`Couldn't bring the agent's tab to the front for task ${taskId}:`, error));
-      return Response.json({ ok: true, url, reason: task.waitingFor?.reason ?? null, pageUrl: task.waitingFor?.url ?? null }, { headers: { 'Cache-Control': 'no-store' } });
+      return Response.json(
+        { ok: true, url, view, tab: tabFor(task.agentType, task.id), campaignId: task.campaignId, reason: task.waitingFor?.reason ?? null, pageUrl: task.waitingFor?.url ?? null },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
     }
 
     // done

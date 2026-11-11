@@ -39,6 +39,11 @@ export async function getSandboxRecord(campaignId: string): Promise<SandboxRecor
   return { id: doc.get('sandbox.id') ?? null, state: (doc.get('sandbox.state') as SandboxState | undefined) ?? 'none' };
 }
 
+/** Updates campaigns/{id}.sandbox fields (shared with the local Chrome provider, lib/sandbox/computer.ts). */
+export async function setSandboxFields(campaignId: string, patch: Record<string, unknown>) {
+  return setSandbox(campaignId, patch);
+}
+
 async function setSandbox(campaignId: string, patch: Record<string, unknown>) {
   const fields = Object.fromEntries(Object.entries(patch).map(([k, v]) => [`sandbox.${k}`, v]));
   await campaignRef(campaignId).update(fields);

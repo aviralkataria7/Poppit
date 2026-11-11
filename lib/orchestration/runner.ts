@@ -1,11 +1,13 @@
 import 'server-only';
+import { notify } from '@/lib/notifications';
+import { getCampaignBrand } from '@/lib/brand-store';
 import { saveChatMessage } from '@/lib/agent-chats';
 import { agentName, reviewDeliverable, summarizePlan } from '@/lib/ai/master-review';
 import type { AgentRunOutcome, AgentTaskContext } from '@/lib/agents/context';
 import { definitionOf } from '@/lib/agents/registry';
 import { resumeAgentTask, runAgentTask } from '@/lib/agents/run';
 import { releaseSandboxLock, type LockHolder } from '@/lib/sandbox/lock';
-import { pauseSandbox } from '@/lib/sandbox/manager';
+import { pauseComputer } from '@/lib/sandbox/computer';
 import { queueDuePlanTasks } from './scheduler';
 import {
   abandonRun,
@@ -83,7 +85,7 @@ export async function prepareRun(uid: string, taskId: string): Promise<RunInfo |
 const REVISION_BUDGET_MS = 2 * 60_000;
 
 async function buildContext(uid: string, task: Task, runId: string, revision: boolean): Promise<AgentTaskContext> {
-  const [ctx, tasks] = await Promise.all([getPlanContext(uid, task.planId), listPlanTasks(uid, task.planId)]);
+  const [ctx, tasks, brand] = await Promise.all([getPlanContext(uid, task.planId), listPlanTasks(uid, task.planId), getCampaignBrand(task.campaignId)]);
   const finished = tasks.filter((t) => t.id !== task.id && hasRun(t));
   const dependencies = finished.filter((t) => task.dependsOn.includes(t.id));
   const [handoff, handoffDrafts] = await Promise.all([
@@ -102,6 +104,8 @@ async function buildContext(uid: string, task: Task, runId: string, revision: bo
     campaignName: ctx.campaignName,
     userName: ctx.userName,
     goal: ctx.goal,
+    timeZone: ctx.timeZone,
+    brand,
     task,
     finished,
     handoff,
@@ -144,8 +148,9 @@ async function settle(uid: string, task: Task, runId: string, outcome: AgentRunO
   const waitingFor: WaitingFor = { ...outcome.waitingFor, since: now, expiresAt: now + USER_ACTION_TTL_MS };
   if (!(await markWaitingForUser(uid, task.id, runId, waitingFor))) return { kind: 'stale' };
   // Pause the computer while it waits for the user, unless other agents are still using it.
-  if (task.campaignId && !(await otherTaskRunning(uid, task.campaignId, task.id))) await pauseSandbox(task.campaignId);
+  if (task.campaignId && !(await otherTaskRunning(uid, task.campaignId, task.id))) await pauseComputer(task.campaignId);
   await statusEvent(uid, task, 'waiting_for_user', `${agentName(task.agentType)} needs you: ${waitingFor.reason}`);
+  await notify(uid, { kind: 'needs_you', title: `${agentName(task.agentType)} needs you`, body: waitingFor.reason, href: `/dashboard/agent?agent=${task.agentType}`, campaignId: task.campaignId });
   await saveChatMessage(uid, MASTER_ID, {
     from: 'agent',
     kind: 'clarification',
@@ -262,6 +267,7 @@ export async function finishRun(
   if (status === 'needs_input' && input.kind === 'needs_input') {
     await transitionPlan(uid, task.planId, ['running'], 'needs_input');
     await statusEvent(uid, task, 'needs_input', `${agentName(task.agentType)} is waiting for your answer`);
+    await notify(uid, { kind: 'question', title: `${agentName(task.agentType)} has a question`, body: input.question, href: '/dashboard/agent', campaignId: task.campaignId });
     await saveChatMessage(uid, MASTER_ID, {
       from: 'agent',
       kind: 'clarification',
@@ -288,7 +294,6 @@ export async function finishRun(
 
 const PLATFORM_WORDS: [SocialPlatform, RegExp][] = [
   ['instagram', /instagram|\binsta\b|\breels?\b/i],
-  ['tiktok', /tiktok/i],
   ['youtube', /youtube|\bshorts\b/i],
   ['linkedin', /linkedin/i],
   ['x', /\btwitter\b|\btweet|\bx post|\bon x\b/i],
@@ -351,6 +356,7 @@ export async function abandonRunAndReport(data: TaskExecuteData, error: string):
 async function reportFailure(uid: string, task: Task, error: string, status: 'failed' | 'expired' = 'failed') {
   await statusEvent(uid, task, status, error);
   if (!(await transitionPlan(uid, task.planId, ['running', 'needs_input'], 'failed', { error }))) return;
+  await notify(uid, { kind: 'plan_failed', title: 'A plan hit a problem', body: error, href: '/dashboard/agent', campaignId: task.campaignId });
   await saveChatMessage(uid, MASTER_ID, {
     from: 'agent',
     kind: 'problem',
@@ -393,6 +399,7 @@ export async function updatePlanProgress(uid: string, planId: string): Promise<v
       summary += `\n\n_${repeating.length === 1 ? 'One task repeats' : `${repeating.length} tasks repeat`} on schedule; you'll find each run under Tasks._`;
     }
     await savePlanSummary(uid, planId, summary);
+    await notify(uid, { kind: 'plan_done', title: 'Your AI team finished', body: plan.goal, href: '/dashboard/agent', campaignId: live[0]?.campaignId ?? null });
     await saveChatMessage(uid, MASTER_ID, {
       from: 'agent',
       kind: 'summary',

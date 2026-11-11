@@ -1,15 +1,17 @@
 'use client';
 
-import { useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { CalendarClock, FilePen, ImageOff, Loader2, Pencil, Sparkles, Trash2 } from 'lucide-react';
+import { AlertCircle, CalendarClock, CheckCircle2, ExternalLink, FilePen, ImageOff, Loader2, Pencil, Sparkles, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { thumbnail } from '@/lib/imagekit/transformations';
-import { isEditable, type Post, type PostStatus } from '@/lib/posts/types';
+import { zonedTimeToUtc } from '@/lib/orchestration/repeat';
+import { isEditable, type Delivery, type Post, type PostMedia, type PostStatus } from '@/lib/posts/types';
 import type { AiDraft } from '@/lib/posts/store';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { CreatePostMenu } from './create-post-menu';
 import { card, platformMeta } from './platforms';
+import { MediaThumb } from './media-thumb';
 
 // The Posts page: every post in the campaign, made by hand or by the AI team, plus the Creator
 // Agent's drafts waiting to be turned into posts. Filter by status; delete posts you don't need.
@@ -19,6 +21,7 @@ type Filter = 'all' | 'scheduled' | 'draft' | 'ai' | 'published';
 const STATUS: Record<PostStatus, { label: string; className: string }> = {
   scheduled: { label: 'Scheduled', className: 'bg-[#E5F3FF] text-[#2E8FE6]' },
   draft: { label: 'Draft', className: 'bg-[#20212A]/[0.06] text-[#20212A]/60' },
+  publishing: { label: 'Publishing…', className: 'bg-[#FFF4D9] text-[#B87A00]' },
   published: { label: 'Published', className: 'bg-[#E2F7EE] text-[#1FA97A]' },
   failed: { label: 'Failed', className: 'bg-[#FFF4F4] text-[#B42318]' },
 };
@@ -45,20 +48,30 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
   const [filter, setFilter] = useState<Filter>('all');
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState<{ id: string; kind: 'post' | 'draft'; title: string } | null>(null);
 
+  // While a post is publishing, keep its delivery status fresh.
+  const publishing = posts.some((p) => p.status === 'publishing');
+  useEffect(() => {
+    if (!publishing) return;
+    const timer = setInterval(() => router.refresh(), 15_000);
+    return () => clearInterval(timer);
+  }, [publishing, router]);
 
   const shownPosts = posts.filter((p) =>
     filter === 'all' ? true : filter === 'ai' ? p.source === 'ai' : p.status === filter,
   );
   const shownDrafts = filter === 'all' || filter === 'ai' ? drafts : [];
 
-  const remove = async (id: string) => {
-    if (!window.confirm('Delete this post? This can’t be undone.')) return;
+  const remove = async (id: string, kind: 'post' | 'draft') => {
     setDeleting(id);
     setError(null);
-    const res = await fetch(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
+    const res = await fetch(kind === 'draft' ? `/api/drafts/${encodeURIComponent(id)}` : `/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
     setDeleting(null);
-    if (!res?.ok) setError('Could not delete the post. Please try again.');
+    if (!res?.ok) {
+      const data = await res?.json().catch(() => null);
+      setError(typeof data?.error === 'string' ? data.error : `Could not delete the ${kind}. Please try again.`);
+    }
     router.refresh();
   };
 
@@ -72,6 +85,18 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-500">
+      <ConfirmDialog
+        open={asking !== null}
+        onOpenChange={(open) => !open && setAsking(null)}
+        title={asking?.kind === 'draft' ? 'Delete this AI draft?' : 'Delete this post?'}
+        description={
+          asking?.kind === 'draft'
+            ? `“${asking.title || 'This draft'}” is removed from your posts, and the AI team won’t reuse it. This can’t be undone.`
+            : `“${asking?.title || 'This post'}” is removed for good. If it was scheduled, it won’t be published. This can’t be undone.`
+        }
+        confirmLabel="Delete"
+        onConfirm={() => asking && remove(asking.id, asking.kind)}
+      />
       {/* Filters and Create Post (the page header already says "Posts"). */}
       <div className="flex flex-wrap items-center gap-3">
         <div role="tablist" aria-label="Filter posts" className="flex min-w-0 flex-1 gap-1 overflow-x-auto rounded-2xl bg-white p-1 shadow-[0_10px_40px_-20px_rgba(32,33,42,0.25)] ring-1 ring-[#20212A]/[0.04] sm:flex-none">
@@ -109,10 +134,10 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {shownPosts.map((post) => (
-            <PostCard key={post.id} post={post} deleting={deleting === post.id} onDelete={() => remove(post.id)} />
+            <PostCard key={post.id} post={post} deleting={deleting === post.id} onDelete={() => setAsking({ id: post.id, kind: 'post', title: post.title })} />
           ))}
           {shownDrafts.map((draft) => (
-            <DraftCard key={draft.id} draft={draft} />
+            <DraftCard key={draft.id} draft={draft} deleting={deleting === draft.id} onDelete={() => setAsking({ id: draft.id, kind: 'draft', title: draft.title })} />
           ))}
         </div>
       )}
@@ -120,12 +145,11 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
   );
 }
 
-function Cover({ url, alt }: { url: string | null; alt: string }) {
+function Cover({ media, alt }: { media: Pick<PostMedia, 'url' | 'kind'> | null; alt: string }) {
   return (
     <div className="relative aspect-[4/3] overflow-hidden rounded-[20px] bg-[#F4F2F9]">
-      {url ? (
-        // eslint-disable-next-line @next/next/no-img-element -- ImageKit URL, resized by ImageKit
-        <img src={thumbnail(url, 640)} alt={alt} loading="lazy" className="size-full object-cover" />
+      {media ? (
+        <MediaThumb media={{ ...media, name: alt }} width={640} className="size-full" />
       ) : (
         <span className="flex size-full items-center justify-center text-[#20212A]/25">
           <ImageOff className="size-8" />
@@ -154,7 +178,7 @@ function PostCard({ post, deleting, onDelete }: { post: Post; deleting: boolean;
   const status = STATUS[post.status] ?? STATUS.draft;
   return (
     <article className={cn(card, 'group flex flex-col p-3')}>
-      <Cover url={post.media[0]?.url ?? null} alt={post.title || 'Post image'} />
+      <Cover media={post.media[0] ?? null} alt={post.title || 'Post image'} />
       <div className="flex flex-1 flex-col px-2 pb-1 pt-3">
         <div className="flex items-center gap-2">
           <PlatformBadges platforms={post.platforms} />
@@ -170,8 +194,28 @@ function PostCard({ post, deleting, onDelete }: { post: Post; deleting: boolean;
         {post.hashtags.length > 0 && <p className="mt-1.5 line-clamp-1 text-xs text-[#2E8FE6]">{post.hashtags.join(' ')}</p>}
         <p className="mt-auto flex items-start gap-2 pt-3 text-xs text-[#20212A]/50">
           <CalendarClock className="mt-px size-3.5 shrink-0" />
-          {post.scheduledAt ? <When ms={post.scheduledAt} zone={post.timeZone} /> : <span>Not scheduled</span>}
+          {post.status === 'published' && post.publishedAt ? (
+            <span>
+              Published <When ms={post.publishedAt} zone={null} />
+            </span>
+          ) : post.scheduledAt ? (
+            <When ms={post.scheduledAt} zone={post.timeZone} />
+          ) : post.scheduledLocal && post.timeZone && zonedTimeToUtc(post.scheduledLocal.date, post.scheduledLocal.time, post.timeZone) !== null ? (
+            // A draft with a time picked (e.g. by the Scheduler Agent before an account was connected).
+            <span>
+              Planned for <When ms={zonedTimeToUtc(post.scheduledLocal.date, post.scheduledLocal.time, post.timeZone)!} zone={post.timeZone} /> · not scheduled yet
+            </span>
+          ) : (
+            <span>Not scheduled</span>
+          )}
         </p>
+        {post.deliveries.length > 0 && <Deliveries deliveries={post.deliveries} />}
+        {post.error && (
+          <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-[#FFF4F4] px-2.5 py-1.5 text-xs text-[#B42318]">
+            <AlertCircle className="mt-px size-3.5 shrink-0" />
+            <span className="line-clamp-3">{post.error}</span>
+          </p>
+        )}
         <div className="mt-2.5 flex items-center gap-1 border-t border-[#20212A]/[0.05] pt-2.5">
           <span className="ml-auto flex items-center gap-1">
             {/* Not published yet: edit it or pick a new time. */}
@@ -199,11 +243,45 @@ function PostCard({ post, deleting, onDelete }: { post: Post; deleting: boolean;
   );
 }
 
+const DELIVERY_STYLE: Record<Delivery['status'], string> = {
+  pending: 'text-[#20212A]/45',
+  'in-progress': 'text-[#B87A00]',
+  scheduled: 'text-[#2E8FE6]',
+  published: 'text-[#1FA97A]',
+  failed: 'text-[#B42318]',
+};
+
+/** Where the post went: each connected account, its status, and a link once it is live. */
+function Deliveries({ deliveries }: { deliveries: Delivery[] }) {
+  return (
+    <ul className="mt-2 space-y-1">
+      {deliveries.map((d) => {
+        const meta = platformMeta(d.platform);
+        return (
+          <li key={`${d.platform}-${d.accountId}`} className="flex items-center gap-1.5 text-xs">
+            <meta.Icon className="size-3.5 shrink-0" style={{ color: meta.color }} />
+            <span className="min-w-0 truncate text-[#20212A]/70">{d.label}</span>
+            <span className={cn('ml-auto inline-flex shrink-0 items-center gap-1 font-semibold', DELIVERY_STYLE[d.status])} title={d.error ?? undefined}>
+              {d.status === 'published' ? <CheckCircle2 className="size-3.5" /> : d.status === 'failed' ? <AlertCircle className="size-3.5" /> : d.status === 'in-progress' ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {d.status === 'in-progress' ? 'Processing' : d.status.charAt(0).toUpperCase() + d.status.slice(1)}
+            </span>
+            {d.publicUrl && (
+              <a href={d.publicUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open on ${meta.label}`} className="shrink-0 text-[#2E8FE6] hover:text-[#20212A]">
+                <ExternalLink className="size-3.5" />
+              </a>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** A Creator Agent draft not yet turned into a post: open it in the editor to schedule it. */
-function DraftCard({ draft }: { draft: AiDraft }) {
+function DraftCard({ draft, deleting, onDelete }: { draft: AiDraft; deleting: boolean; onDelete: () => void }) {
   return (
     <article className={cn(card, 'flex flex-col p-3 ring-1 ring-[#FF5C5C]/20')} style={{ '--accent': '#FF5C5C' } as CSSProperties}>
-      <Cover url={draft.imageUrls[0] ?? null} alt={draft.title} />
+      <Cover media={draft.imageUrls[0] ? { url: draft.imageUrls[0] } : null} alt={draft.title} />
       <div className="flex flex-1 flex-col px-2 pb-1 pt-3">
         <div className="flex items-center gap-2">
           <PlatformBadges platforms={[draft.platform]} />
@@ -214,13 +292,24 @@ function DraftCard({ draft }: { draft: AiDraft }) {
         <h3 className="mt-2.5 line-clamp-1 font-semibold text-[#20212A]">{draft.title}</h3>
         <p className="mt-1 line-clamp-3 whitespace-pre-line text-sm text-[#20212A]/60">{draft.body}</p>
         {draft.hashtags.length > 0 && <p className="mt-1.5 line-clamp-1 text-xs text-[#2E8FE6]">{draft.hashtags.join(' ')}</p>}
-        <Link
-          href={`/dashboard/posts/new?draft=${encodeURIComponent(draft.id)}`}
-          className="mt-auto inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#20212A] text-sm font-semibold text-white transition hover:bg-[#33343f] active:scale-[0.98]"
-          style={{ marginTop: 12 }}
-        >
-          <CalendarClock className="size-4" /> Edit &amp; schedule
-        </Link>
+        <div className="mt-auto flex items-center gap-2" style={{ marginTop: 12 }}>
+          <Link
+            href={`/dashboard/posts/new?draft=${encodeURIComponent(draft.id)}`}
+            className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#20212A] text-sm font-semibold text-white transition hover:bg-[#33343f] active:scale-[0.98]"
+          >
+            <CalendarClock className="size-4" /> Edit &amp; schedule
+          </Link>
+          <button
+            type="button"
+            onClick={onDelete}
+            disabled={deleting}
+            aria-label="Delete draft"
+            title="Delete draft"
+            className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#F4F2F9] text-[#20212A]/45 transition hover:bg-[#FFF4F4] hover:text-[#B42318] disabled:opacity-100"
+          >
+            {deleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+          </button>
+        </div>
       </div>
     </article>
   );

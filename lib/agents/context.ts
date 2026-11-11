@@ -1,5 +1,6 @@
 import 'server-only';
 import type { AgentSettings } from '@/lib/agent-settings';
+import type { Brand } from '@/lib/brand';
 import type { Artifact, ArtifactDraft, BrowsingMode, Draft, Source, SpecialistId, Task, WaitingFor } from '@/lib/orchestration/types';
 
 // The context every specialist run carries. It is plain JSON on purpose: when a run pauses for the
@@ -17,6 +18,10 @@ export type AgentTaskContext = {
   campaignName: string | null;
   userName: string | null;
   goal: string;
+  /** The user's IANA time zone (from the plan). Older saved runs may not have it. */
+  timeZone?: string;
+  /** The campaign's brand profile, if filled in. */
+  brand?: Brand | null;
   task: Task;
   /** Finished tasks in the plan (dependencies are picked from these). */
   finished: Task[];
@@ -50,6 +55,8 @@ export type AgentTaskContext = {
   updates: number;
   /** Set when ask_master passed a question to the user: the run stops and the task waits. */
   escalation: string | null;
+  /** Posts the Scheduler Agent scheduled this run (ids), so the same post isn't scheduled twice. */
+  scheduledPosts?: { id: string; key: string }[];
   /** Images generated this run, so they're returned even if the agent forgets to report them. */
   generated: ArtifactDraft[];
   /** Set by report_result: the run's structured result. */

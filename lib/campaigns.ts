@@ -1,4 +1,5 @@
 import { cache } from 'react';
+import { resolveOfficeId } from './offices';
 import { cookies } from 'next/headers';
 import { getAdminDb } from './firebase-admin';
 import type { CampaignIcon } from '@/components/campaign/campaign-icons';
@@ -31,7 +32,7 @@ export const listUserCampaigns = cache(async (uid: string): Promise<Campaign[]> 
         ownerId: d.ownerId,
         name: d.name,
         icon: d.icon,
-        officeId: d.officeId,
+        officeId: resolveOfficeId(d.officeId),
         createdAt: d.createdAt?.toMillis?.() ?? 0,
         status: d.status === 'ending' || d.status === 'ended' ? d.status : 'active',
       };

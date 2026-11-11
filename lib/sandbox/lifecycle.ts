@@ -6,8 +6,10 @@ import { storageFolder, uploadFile } from '@/lib/storage/imagekit';
 import { listCampaignArtifacts, saveArtifacts } from '@/lib/orchestration/store';
 import { cancelPlan } from '@/lib/orchestration/service';
 import { ACTIVE_PLAN_STATUSES } from '@/lib/orchestration/types';
-import { ensureSandbox, getSandboxRecord, killSandbox, SANDBOX_DIRS, syncSandboxState } from './manager';
+import { ensureSandbox, getSandboxRecord, SANDBOX_DIRS } from './manager';
+import { browserProvider, killComputer, sleepIdleComputers, syncComputerState } from './computer';
 import { listFilesRecursive, mimeFor, readBytes } from './files';
+import { allCampaignFiles } from './campaign-files';
 
 // Campaign-level sandbox housekeeping, run by the background worker:
 //   listActiveSandboxCampaigns  records sandboxes that paused themselves when idle (cron)
@@ -19,7 +21,8 @@ const MAX_FILES_SAVED = 200;
 /** Checks every running sandbox against E2B and records the real state. Returns how many it checked. */
 export async function listActiveSandboxCampaigns(): Promise<number> {
   const snap = await getAdminDb().collection(CAMPAIGNS).where('sandbox.state', '==', 'running').limit(200).get();
-  await Promise.all(snap.docs.map((d) => syncSandboxState(d.id).catch(() => null)));
+  await sleepIdleComputers().catch(() => 0);
+  await Promise.all(snap.docs.map((d) => syncComputerState(d.id).catch(() => null)));
   return snap.size;
 }
 
@@ -42,7 +45,8 @@ export async function saveCampaignFilesAndKill(uid: string, campaignId: string):
 
   let saved = 0;
   const { id, state } = await getSandboxRecord(campaignId);
-  if (id && state !== 'killed') {
+  // Only the E2B desktop has a /campaign folder to save; local Chrome keeps no files.
+  if (browserProvider() === 'e2b' && id && state !== 'killed') {
     const sandbox = await ensureSandbox(campaignId);
     const already = new Set((await listCampaignArtifacts(uid, campaignId)).filter((a) => !a.taskId && a.sandboxPath).map((a) => a.sandboxPath));
     const files = (await Promise.all(Object.values(SANDBOX_DIRS).map((dir) => listFilesRecursive(sandbox, dir)))).flat();
@@ -68,7 +72,25 @@ export async function saveCampaignFilesAndKill(uid: string, campaignId: string):
     }
   }
 
-  await killSandbox(campaignId);
+  // Local computer: the /campaign folder lives in the database; save those files the same way.
+  if (browserProvider() === 'local') {
+    const already = new Set((await listCampaignArtifacts(uid, campaignId)).filter((a) => !a.taskId && a.sandboxPath).map((a) => a.sandboxPath));
+    for (const file of (await allCampaignFiles(campaignId)).filter((f) => !already.has(f.path)).slice(0, MAX_FILES_SAVED)) {
+      try {
+        const name = path.posix.basename(file.path);
+        const mimeType = mimeFor(file.path);
+        const stored = await uploadFile({ data: new TextEncoder().encode(file.content), name, folder: storageFolder(uid, campaignId, 'files'), mimeType, tags: ['campaign-end'] });
+        await saveArtifacts(uid, { campaignId, planId: null, taskId: null, runId: null, agentType: null }, [
+          { type: 'file', name, url: stored.url, sandboxPath: file.path, mimeType, metadata: { folder: path.posix.dirname(file.path), savedAt: new Date().toISOString() } },
+        ]);
+        saved++;
+      } catch (error) {
+        console.error(`Saving ${file.path} from campaign ${campaignId} failed:`, error);
+      }
+    }
+  }
+
+  await killComputer(campaignId);
   await ref.update({ status: 'ended', endedAt: Timestamp.now() });
   return { saved, killed: Boolean(id) };
 }

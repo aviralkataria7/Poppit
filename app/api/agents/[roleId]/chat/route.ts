@@ -1,4 +1,6 @@
 import { after } from 'next/server';
+import { getProfileTimeZone } from '@/lib/profile';
+import { getCampaignBrand } from '@/lib/brand-store';
 import { z } from 'zod';
 import { getCurrentUser } from '@/lib/session';
 import { getActiveCampaign } from '@/lib/campaigns';
@@ -50,7 +52,9 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'Invalid chat request.' }, { status: 400 });
   const { text, settings } = parsed.data;
-  const timeZone = parsed.data.timeZone && isValidTimeZone(parsed.data.timeZone) ? parsed.data.timeZone : 'UTC';
+  // The time zone picked in Settings → Profile wins; otherwise the browser's.
+  const profileZone = await getProfileTimeZone(user.uid).catch(() => null);
+  const timeZone = profileZone && isValidTimeZone(profileZone) ? profileZone : parsed.data.timeZone && isValidTimeZone(parsed.data.timeZone) ? parsed.data.timeZone : 'UTC';
   const sentAt = Date.now();
   const userMessageId = newChatMessageId(user.uid, roleId);
   const replyMessageId = newChatMessageId(user.uid, roleId);
@@ -80,17 +84,18 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
   let stream: ReadableStream<string>;
   try {
     const campaignName = campaign?.name ?? null;
+    const brand = await getCampaignBrand(campaign?.id).catch(() => null);
     const userName = user.name ?? null;
     if (roleId === MASTER_ID) {
       stream = await streamMasterReply(
         history,
-        { uid: user.uid, campaignId: campaign?.id ?? null, campaignName, userName, settings, timeZone, plans, createdPlans: [] },
+        { uid: user.uid, campaignId: campaign?.id ?? null, campaignName, userName, settings, timeZone, plans, createdPlans: [], brand },
         request.signal,
       );
     } else {
       // The specialist knows its recent assignments, so the user can ask about its work.
       const tasks = plans.flatMap((p) => p.tasks.filter((t) => t.agentType === roleId).map((t) => ({ title: t.title, status: t.status, goal: p.goal })));
-      stream = await streamAgentReply(roleId, history, { settings, campaignName, userName, tasks }, request.signal);
+      stream = await streamAgentReply(roleId, history, { settings, campaignName, userName, tasks, brand }, request.signal);
     }
     // Save the user's message once the agent has accepted it, so a failed send leaves no trace.
     await saveChatMessage(user.uid, roleId, { id: userMessageId, from: 'user', text, at: sentAt });

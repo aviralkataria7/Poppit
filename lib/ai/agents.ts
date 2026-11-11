@@ -1,6 +1,7 @@
 import 'server-only';
+import { specialistModel, withModel } from './models';
 import { Agent, assistant, run, user, type AgentInputItem } from '@openai/agents';
-import { AGENT_MODEL, getOpenAIClient } from './openai-client';
+import { getOpenAIClient } from './openai-client';
 import { AGENT_IDS, buildInstructions, type AgentId, type AgentRunContext } from './agent-instructions';
 
 // The Poppit AI team as OpenAI Agents SDK agents: one Agent per role, built once and reused for
@@ -25,7 +26,7 @@ function getAgent(id: AgentId): Agent<AgentRunContext> {
         new Agent<AgentRunContext>({
           name: AGENT_NAMES[agentId],
           instructions: (runContext) => buildInstructions(agentId, runContext.context),
-          ...(AGENT_MODEL ? { model: AGENT_MODEL } : {}),
+          ...withModel(specialistModel()),
         }),
       ]),
     );

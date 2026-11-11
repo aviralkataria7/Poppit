@@ -7,12 +7,14 @@ import ImageKit, { toFile } from '@imagekit/nodejs';
 // Env (server only):
 //   IMAGEKIT_PRIVATE_KEY   API private key
 //   IMAGEKIT_URL_ENDPOINT  e.g. https://ik.imagekit.io/your_id (needed for AI image generation URLs)
+//   IMAGEKIT_PUBLIC_KEY    public key, for uploads the browser makes directly (videos)
 
 let client: ImageKit | null = null;
 
 function getClient(): ImageKit {
   if (client) return client;
-  const privateKey = process.env.IMAGEKIT_PRIVATE_KEY;
+  // IMAGEKIT_API_KEY is accepted as another name for the private key.
+  const privateKey = process.env.IMAGEKIT_PRIVATE_KEY || process.env.IMAGEKIT_API_KEY;
   if (!privateKey) throw new Error('Missing IMAGEKIT_PRIVATE_KEY: add it to your server environment.');
   client = new ImageKit({ privateKey, timeout: 120_000, maxRetries: 2 });
   return client;
@@ -24,10 +26,22 @@ export function imagekitUrlEndpoint(): string {
   return endpoint.replace(/\/+$/, '');
 }
 
+/**
+ * Short-lived, signed parameters that let the browser upload one file straight to ImageKit (used
+ * for videos, which are too big to pass through our server). The private key stays here.
+ */
+export function directUploadAuth(): { token: string; expire: number; signature: string; publicKey: string } {
+  const publicKey = process.env.IMAGEKIT_PUBLIC_KEY;
+  if (!publicKey) throw new Error('Missing IMAGEKIT_PUBLIC_KEY: add it to your server environment.');
+  const expire = Math.floor(Date.now() / 1000) + 10 * 60;
+  const auth = getClient().helper.getAuthenticationParameters(undefined, expire);
+  return { token: auth.token, expire: Number(auth.expire), signature: auth.signature, publicKey };
+}
+
 export type StoredFile = { url: string; fileId: string | null; name: string; size: number | null; width: number | null; height: number | null };
 
 /** Folders are per user and campaign, so files never mix between accounts. */
-export function storageFolder(uid: string, campaignId: string | null, kind: 'images' | 'files' | 'screens') {
+export function storageFolder(uid: string, campaignId: string | null, kind: 'images' | 'videos' | 'files' | 'screens') {
   return `/poppit/${uid}/${campaignId ?? 'no-campaign'}/${kind}`;
 }
 

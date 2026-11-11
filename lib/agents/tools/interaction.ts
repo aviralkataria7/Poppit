@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { addEvent } from '@/lib/orchestration/store';
 import { ARTIFACT_TYPES, type ArtifactDraft } from '@/lib/orchestration/types';
 import { consultMaster } from '@/lib/ai/master-review';
+import { computerFeatures } from '@/lib/sandbox/computer';
 import { ctxOf } from '../context';
 import { reportStep } from '../sandbox-access';
 import { pendingUpdates } from '../guidance';
@@ -29,6 +30,8 @@ export const requestUserActionTool = tool({
   description:
     'Pause and ask the user to do something on the campaign computer that you must not do yourself: log in, solve a captcha, or confirm something. Open the page first. The user takes over the screen, then tells you when they are done.',
   parameters: userActionParams,
+  // Only when the user can see the browser (E2B stream, or a Chrome window on this machine).
+  isEnabled: () => computerFeatures().userAction,
   // Always interrupts the run: the orchestration saves it, pauses the sandbox and asks the user.
   needsApproval: true,
   execute: async ({ reason }, runContext) => {

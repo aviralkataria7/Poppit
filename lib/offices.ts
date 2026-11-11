@@ -4,6 +4,13 @@ import { cache } from 'react';
 
 export type Office = { id: string; name: string; src: string };
 
+/**
+ * The AI agent office every campaign uses (the only one configured: 6 desks, the 4 agents plus
+ * 2 "TBD" desks). Campaigns created with an office that no longer exists show this one.
+ */
+export const DEFAULT_OFFICE_ID = 'Six-Desk Creative Studio Grid.png';
+export const resolveOfficeId = (officeId: string | null | undefined) => (officeId === DEFAULT_OFFICE_ID ? officeId : DEFAULT_OFFICE_ID);
+
 const OFFICES_DIR = path.join(process.cwd(), 'public', 'offices');
 const IMAGE_EXT = /\.(png|jpe?g|webp|avif)$/i;
 

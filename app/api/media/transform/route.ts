@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { recordMedia } from '@/lib/media-library';
 import { getCurrentUser } from '@/lib/session';
 import { getActiveCampaign } from '@/lib/campaigns';
 import { imageOpSchema } from '@/lib/imagekit/op-schema';
@@ -43,6 +44,7 @@ export async function POST(request: Request) {
       originalUrl: image.sourceUrl,
       transformation: image.transformation,
     };
+    await recordMedia(user.uid, campaign?.id ?? null, media);
     return Response.json({ media });
   } catch (error) {
     console.error('Image edit failed:', error);

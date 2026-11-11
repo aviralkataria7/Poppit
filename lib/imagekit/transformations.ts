@@ -139,6 +139,17 @@ export function withTransformation(imageUrl: string, ops: ImageOp[]): string {
   return `${url.origin}${url.pathname}?${rest ? `${rest}&` : ''}tr=${chainOf(ops)}`;
 }
 
+/** A still frame of an ImageKit video, resized (ImageKit's `/ik-thumbnail.jpg`). Null for other hosts. */
+export function videoPoster(videoUrl: string, width: number): string | null {
+  try {
+    const url = new URL(videoUrl);
+    if (!url.hostname.endsWith('imagekit.io')) return null;
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}/ik-thumbnail.jpg?tr=w-${Math.round(width)}`;
+  } catch {
+    return null;
+  }
+}
+
 /** A resized URL for thumbnails and previews (cheap: no AI). Non-ImageKit URLs are returned as is. */
 export function thumbnail(imageUrl: string, width: number): string {
   try {
@@ -158,7 +169,7 @@ export function thumbnail(imageUrl: string, width: number): string {
 export const PLATFORM_SIZES = {
   instagram_square: { label: 'Instagram square', width: 1080, height: 1080 },
   instagram_portrait: { label: 'Instagram portrait', width: 1080, height: 1350 },
-  story: { label: 'Story / Reel / TikTok', width: 1080, height: 1920 },
+  story: { label: 'Story / Reel / Short', width: 1080, height: 1920 },
   youtube: { label: 'YouTube thumbnail', width: 1280, height: 720 },
 } as const;
 export type PlatformSize = keyof typeof PLATFORM_SIZES;

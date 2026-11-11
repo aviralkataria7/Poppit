@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { getCurrentUser } from '@/lib/session';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { getSandboxRecord, getStreamUrl } from '@/lib/sandbox/manager';
+import { computerFeatures, getComputer } from '@/lib/sandbox/computer';
 import { currentLockHolder } from '@/lib/sandbox/lock';
 
 // The campaign computer (E2B sandbox) for the Computer tab.
@@ -24,7 +25,7 @@ export async function GET(_request: Request, ctx: RouteContext<'/api/campaigns/[
   if (!(await ownedCampaign(user.uid, campaignId))) return Response.json({ error: 'Campaign not found.' }, { status: 404 });
 
   const [record, holder] = await Promise.all([getSandboxRecord(campaignId), currentLockHolder(campaignId)]);
-  return Response.json({ state: record.state, lockedBy: holder?.kind ?? null, agentType: holder?.agentType ?? null }, { headers: { 'Cache-Control': 'no-store' } });
+  return Response.json({ state: record.state, view: computerFeatures().view, lockedBy: holder?.kind ?? null, agentType: holder?.agentType ?? null }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 const bodySchema = z.object({ action: z.literal('view') });
@@ -41,8 +42,14 @@ export async function POST(request: Request, ctx: RouteContext<'/api/campaigns/[
   }
 
   try {
+    const { view } = computerFeatures();
+    // Local Chrome has no stream: starting it is all "view" does (it shows as a window, or runs in the background).
+    if (view !== 'stream') {
+      await getComputer(campaignId);
+      return Response.json({ url: null, view }, { headers: { 'Cache-Control': 'no-store' } });
+    }
     const url = await getStreamUrl(campaignId, { viewOnly: true });
-    return Response.json({ url }, { headers: { 'Cache-Control': 'no-store' } });
+    return Response.json({ url, view }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error(`Opening the computer for campaign ${campaignId} failed:`, error);
     return Response.json({ error: 'Could not open the computer right now. Please try again.' }, { status: 502 });

@@ -1,6 +1,7 @@
 import 'server-only';
+import { specialistModel, withModel } from '@/lib/ai/models';
 import { Agent, RunState, run, type AgentInputItem, type RunErrorHandlers, type RunResult } from '@openai/agents';
-import { AGENT_MODEL } from '@/lib/ai/openai-client';
+
 import { clip, agentName } from '@/lib/ai/master-review';
 import type { SpecialistId, Task } from '@/lib/orchestration/types';
 import type { AgentRunOutcome, AgentTaskContext } from './context';
@@ -55,7 +56,7 @@ export function buildTaskPrompt(ctx: AgentTaskContext): string {
   if (ctx.handoffDrafts.length) {
     parts.push(
       `# Drafts from teammates (saved posts to use)\n${ctx.handoffDrafts
-        .map((d) => `- [${d.platform} ${d.type}] ${d.title}: ${clip(d.body, 600)}${d.hashtags.length ? ` ${d.hashtags.join(' ')}` : ''}${d.imageUrls.length ? ` (images: ${d.imageUrls.join(', ')})` : ''}`)
+        .map((d) => `- [draft_id ${d.id} · ${d.platform} ${d.type}] ${d.title}: ${clip(d.body, 600)}${d.hashtags.length ? ` ${d.hashtags.join(' ')}` : ''}${d.imageUrls.length ? ` (images: ${d.imageUrls.join(', ')})` : ''}`)
         .join('\n')}`,
     );
   }
@@ -185,7 +186,7 @@ async function wrapUp(ctx: AgentTaskContext, history: AgentInputItem[]): Promise
     name: 'Wrap-up',
     instructions:
       'You are finishing a social media task that ran out of steps. From the conversation so far, write the best possible deliverable for the user (markdown): what was found or made, with sources and links, and a short note on what is unfinished. No preamble.',
-    ...(AGENT_MODEL ? { model: AGENT_MODEL } : {}),
+    ...withModel(specialistModel()),
   });
   let text = '';
   try {

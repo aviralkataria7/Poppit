@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { roleForDesk, type AgentRole } from './agent-roles';
+import { roleForDesk, TBD_ROLE, type AgentRole } from './agent-roles';
 
 // Server-only loader for AI agent office scenes exported from the office studio.
 //
@@ -40,6 +40,8 @@ export type OfficeSeat = {
   zIndex: number;
   /** The job this desk's agent does on the social media team. */
   role: AgentRole;
+  /** A desk without an agent yet (shown as "TBD", not selectable). */
+  vacant: boolean;
   character: OfficeCharacter;
 };
 
@@ -135,6 +137,7 @@ async function load(name: string, mtimeMs: number): Promise<LoadedScene | null> 
       zIndex: seat.zIndex ?? i + 1,
       // By desk position, so a desk keeps its role even if another desk is skipped.
       role: roleForDesk(i),
+      vacant: roleForDesk(i).id === TBD_ROLE.id,
       character: { id: c.id ?? `agent-${i}`, name: c.name ?? `Agent ${i + 1}`, width: c.width, height: c.height, animation, frames },
     });
   });

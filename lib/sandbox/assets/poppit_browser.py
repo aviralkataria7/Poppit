@@ -14,6 +14,8 @@ Output: one JSON object on stdout.
 """
 
 import base64
+import contextlib
+import fcntl
 import json
 import os
 import socket
@@ -157,23 +159,39 @@ def load_tabs():
 
 
 def save_tabs(tabs):
-    with open(TABS_FILE, "w") as f:
+    # Write a temp file and swap it in, so a reader never sees a half-written file.
+    tmp = f"{TABS_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
         json.dump(tabs, f)
+    os.replace(tmp, TABS_FILE)
+
+
+@contextlib.contextmanager
+def tabs_lock():
+    """Agents run this helper in parallel: changes to the tab map happen one at a time, or two
+    agents opening their first tab together could each overwrite the other's entry."""
+    with open(TABS_FILE + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def get_tab(key, create=True):
     """The agent's tab, created on first use. Returns the CDP target."""
-    targets = {t["id"]: t for t in http("/json/list") if t.get("type") == "page"}
-    tabs = load_tabs()
-    target_id = tabs.get(key)
-    if target_id in targets:
-        return targets[target_id]
-    if not create:
-        return None
-    target = http("/json/new?about:blank", method="PUT")
-    tabs[key] = target["id"]
-    save_tabs(tabs)
-    return target
+    with tabs_lock():
+        targets = {t["id"]: t for t in http("/json/list") if t.get("type") == "page"}
+        tabs = load_tabs()
+        target_id = tabs.get(key)
+        if target_id in targets:
+            return targets[target_id]
+        if not create:
+            return None
+        target = http("/json/new?about:blank", method="PUT")
+        tabs[key] = target["id"]
+        save_tabs(tabs)
+        return target
 
 
 # ---------- page inspection ----------
@@ -301,9 +319,10 @@ def run(cmd):
         target = get_tab(key, create=False)
         if target:
             http(f"/json/close/{target['id']}")
-        tabs = load_tabs()
-        tabs.pop(key, None)
-        save_tabs(tabs)
+        with tabs_lock():
+            tabs = load_tabs()
+            tabs.pop(key, None)
+            save_tabs(tabs)
         return {"ok": True}
 
     target = get_tab(key)

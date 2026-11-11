@@ -62,14 +62,19 @@ export async function sendTaskEvents(events: TaskExecuteData[]): Promise<void> {
  * started twice). Used when the worker starts: if events were sent while nothing was running, the
  * tasks are picked up now instead of waiting for the cron. Per-user queries, so no index is needed.
  */
-export async function resendQueuedTasks(): Promise<number> {
+export async function resendQueuedTasks({ olderThanMs = 0 }: { olderThanMs?: number } = {}): Promise<number> {
   const db = getAdminDb();
   const users = await db.collection('users').listDocuments();
   const events: TaskExecuteData[] = [];
+  const cutoff = Date.now() - olderThanMs;
   for (const user of users) {
     const snap = await user.collection('tasks').where('status', '==', 'queued').get();
     for (const d of snap.docs) {
       if (!d.get('runId')) continue;
+      // Only tasks that are due and have been waiting a while (not ones sleeping until their time).
+      const queuedAt = d.get('queuedAt')?.toMillis?.() ?? 0;
+      const scheduledAt = d.get('scheduledAt')?.toMillis?.() ?? 0;
+      if (olderThanMs && (queuedAt > cutoff || scheduledAt > cutoff)) continue;
       events.push({
         uid: user.id,
         taskId: d.id,

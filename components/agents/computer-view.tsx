@@ -1,21 +1,27 @@
 'use client';
 
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
-import { Check, Expand, KeyRound, Loader2, Monitor, MoonStar, X } from 'lucide-react';
+import { Check, Expand, Globe, KeyRound, Loader2, Monitor, MoonStar, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { CampaignAgentStatus } from '@/lib/orchestration/types';
 
-// The campaign computer (E2B desktop sandbox), live.
-//   ComputerPreview  the small view in each agent's "Computer" tab; click opens ComputerDialog
-//   ComputerDialog   the big screen (view only)
-//   LoginSession     "Login now": the user takes over the screen to log in, then presses "Done"
-// Stream URLs come from authenticated routes and are never stored in the page.
+// The campaign computer, live.
+//   ComputerPreview  the small view in each agent's "Computer" tab; click opens a big screen
+//   LoginSession     "Login now": the user takes over the browser to log in, then presses "Done"
+// Two kinds of computer:
+//   live    the local Chrome (default): LiveScreen polls a screenshot of the tab about twice a
+//           second and, during a login, sends the user's clicks, scrolling and typing back to it
+//   stream  an E2B desktop: its noVNC stream in an iframe
+// Screens and stream URLs come from authenticated routes and are never stored in the page.
 
 type SandboxInfo = CampaignAgentStatus['sandbox'];
+type View = 'stream' | 'live';
 
-function useViewUrl(campaignId: string | null, enabled: boolean) {
+/** Opens the computer for watching: wakes it if needed; for E2B, gets the stream URL. */
+function useComputer(campaignId: string | null, enabled: boolean) {
   const [url, setUrl] = useState<string | null>(null);
+  const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -30,8 +36,12 @@ function useViewUrl(campaignId: string | null, enabled: boolean) {
         body: JSON.stringify({ action: 'view' }),
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok || typeof data?.url !== 'string') throw new Error(typeof data?.error === 'string' ? data.error : 'Could not open the computer.');
-      setUrl(data.url);
+      if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'Could not open the computer.');
+      setView(data?.view === 'stream' ? 'stream' : 'live');
+      if (data?.view === 'stream') {
+        if (typeof data?.url !== 'string') throw new Error('Could not open the computer.');
+        setUrl(data.url);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not open the computer.');
     } finally {
@@ -39,12 +49,166 @@ function useViewUrl(campaignId: string | null, enabled: boolean) {
     }
   }, [campaignId]);
 
-  // A running computer is shown straight away; a paused one waits for the user to wake it.
+  // A running computer is shown straight away; a sleeping one waits for the user to wake it.
   useEffect(() => {
-    if (enabled && !url && !loading && !error) open();
-  }, [enabled, url, loading, error, open]);
+    if (enabled && !view && !loading && !error) open();
+  }, [enabled, view, loading, error, open]);
 
-  return { url, error, loading, open, reset: () => setUrl(null) };
+  return { url, view, error, loading, open, reset: () => (setUrl(null), setView(null)) };
+}
+
+type Shot = { image: string; width: number; height: number; url: string; title: string };
+
+/**
+ * The local Chrome tab, live. View only unless `interactive` (during "Login now"), when clicks,
+ * scrolling and typing go to the browser.
+ */
+function LiveScreen({ campaignId, tab, interactive = false, wake = false, className }: { campaignId: string; tab?: string | null; interactive?: boolean; wake?: boolean; className?: string }) {
+  const [shot, setShot] = useState<Shot | null>(null);
+  const [asleep, setAsleep] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const typed = useRef('');
+  const typeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [refresh, setRefresh] = useState(0);
+
+  // Poll the screen while visible: about twice a second when interactive, once a second otherwise.
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (stopped) return;
+      if (document.visibilityState === 'visible') {
+        try {
+          const q = new URLSearchParams();
+          if (tab) q.set('tab', tab);
+          if (wake) q.set('wake', '1');
+          const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/screen?${q}`, { cache: 'no-store' });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'Could not show the browser.');
+          if (!stopped) {
+            setAsleep(Boolean(data.asleep));
+            if (!data.asleep) setShot(data as Shot);
+            setError(null);
+          }
+        } catch (e) {
+          if (!stopped) setError(e instanceof Error ? e.message : 'Could not show the browser.');
+        }
+      }
+      if (!stopped) timer = setTimeout(tick, interactive ? 500 : 1000);
+    };
+    tick();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [campaignId, tab, interactive, wake, refresh]);
+
+  const send = useCallback(
+    async (input: object) => {
+      const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/screen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tab: tab ?? null, input }),
+      }).catch(() => null);
+      if (!res?.ok) {
+        const data = await res?.json().catch(() => null);
+        setError(typeof data?.error === 'string' ? data.error : 'Could not send that to the browser.');
+      }
+      setRefresh((n) => n + 1);
+    },
+    [campaignId, tab],
+  );
+
+  /** Where on the page (CSS pixels) a pointer event landed. */
+  const pointAt = (e: MouseEvent | WheelEvent) => {
+    const img = imgRef.current;
+    if (!img || !shot) return null;
+    const box = img.getBoundingClientRect();
+    return { x: Math.round(((e.clientX - box.left) / box.width) * shot.width), y: Math.round(((e.clientY - box.top) / box.height) * shot.height) };
+  };
+
+  const flushTyping = () => {
+    if (typeTimer.current) clearTimeout(typeTimer.current);
+    const text = typed.current;
+    typed.current = '';
+    if (text) void send({ type: 'text', text });
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!interactive || e.metaKey || e.ctrlKey || e.altKey) return;
+    const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete'];
+    if (special.includes(e.key)) {
+      e.preventDefault();
+      flushTyping();
+      void send({ type: 'key', key: e.key });
+    } else if (e.key.length === 1) {
+      e.preventDefault();
+      // Typing is sent in small batches, so a password isn't one request per letter.
+      typed.current += e.key;
+      if (typeTimer.current) clearTimeout(typeTimer.current);
+      typeTimer.current = setTimeout(flushTyping, 250);
+    }
+  };
+
+  return (
+    <div className={cn('flex min-h-0 flex-col bg-[#14151B]', className)}>
+      {shot && (
+        <div className="flex items-center gap-2 border-b border-white/10 bg-[#1E1F27] px-3 py-1.5 text-[11px] text-white/60">
+          <Globe className="size-3.5 shrink-0" />
+          <span className="truncate" title={shot.url}>
+            {shot.url}
+          </span>
+        </div>
+      )}
+      <div
+        tabIndex={interactive ? 0 : -1}
+        onKeyDown={onKeyDown}
+        onBlur={flushTyping}
+        className={cn('relative flex min-h-0 flex-1 items-center justify-center overflow-hidden outline-none', interactive && 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A98BFF]')}
+        aria-label={interactive ? 'Browser screen. Click to use it; typing goes to the browser.' : 'Browser screen (view only)'}
+      >
+        {shot ? (
+          // eslint-disable-next-line @next/next/no-img-element -- a live screenshot (data URL)
+          <img
+            ref={imgRef}
+            src={shot.image}
+            alt={shot.title || 'Browser'}
+            draggable={false}
+            onClick={(e) => {
+              if (!interactive) return;
+              (e.currentTarget.parentElement as HTMLElement).focus();
+              const p = pointAt(e);
+              if (p) void send({ type: 'click', ...p });
+            }}
+            onWheel={(e) => {
+              if (!interactive) return;
+              const p = pointAt(e);
+              if (p) void send({ type: 'scroll', ...p, deltaY: Math.max(-2000, Math.min(2000, e.deltaY * 2)) });
+            }}
+            className={cn('max-h-full max-w-full select-none object-contain', interactive ? 'cursor-pointer' : 'pointer-events-none')}
+          />
+        ) : (
+          <span className="flex flex-col items-center gap-2 px-6 text-center text-sm text-white/70">
+            {asleep ? (
+              <>
+                <MoonStar className="size-6 text-white/40" /> The browser is asleep. It wakes when an agent needs it.
+              </>
+            ) : error ? (
+              <>
+                <Monitor className="size-6 text-white/40" /> {error}
+              </>
+            ) : (
+              <>
+                <Loader2 className="size-5 animate-spin" /> Connecting…
+              </>
+            )}
+          </span>
+        )}
+        {shot && error && <span className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-lg bg-black/70 px-2.5 py-1 text-[11px] text-white">{error}</span>}
+      </div>
+    </div>
+  );
 }
 
 const stateLabel: Record<SandboxInfo['state'], string> = {
@@ -57,16 +221,17 @@ const stateLabel: Record<SandboxInfo['state'], string> = {
 
 export function ComputerPreview({ campaignId, sandbox, agentName }: { campaignId: string | null; sandbox: SandboxInfo | null; agentName: string }) {
   const running = sandbox?.state === 'running';
-  const { url, error, loading, open, reset } = useViewUrl(campaignId, running);
+  const { url, view, error, loading, open, reset } = useComputer(campaignId, running);
   const [big, setBig] = useState(false);
 
-  // When the computer goes to sleep, drop the stale stream.
+  // When the computer goes to sleep, drop the stale view.
   useEffect(() => {
     if (!running) reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to the state change
   }, [running]);
 
   const user = sandbox?.lockedBy === 'user' ? 'You are using it' : sandbox?.lockedBy === 'agent' ? 'An agent is working on it' : null;
+  const showing = (view === 'stream' && url) || (view === 'live' && running && campaignId);
 
   return (
     <div className="space-y-3">
@@ -78,15 +243,19 @@ export function ComputerPreview({ campaignId, sandbox, agentName }: { campaignId
 
       <button
         type="button"
-        onClick={() => (url ? setBig(true) : open())}
+        onClick={() => (showing ? setBig(true) : open())}
         disabled={!campaignId || loading || sandbox?.state === 'killed'}
         className="group relative block aspect-[16/10] w-full overflow-hidden rounded-2xl bg-[#14151B] text-left ring-1 ring-[#20212A]/10 transition hover:ring-[var(--accent)] disabled:cursor-default"
-        aria-label={url ? 'Open the computer on a big screen' : 'Wake the computer'}
+        aria-label={showing ? 'Open the computer on a big screen' : 'Wake the computer'}
       >
-        {url ? (
+        {showing ? (
           <>
-            {/* Interaction is off in the preview: it's for watching. The big screen is the same view. */}
-            <iframe src={url} title={`Campaign computer used by ${agentName}`} className="pointer-events-none size-full" />
+            {/* Watching only in the preview; the big screen is the same view. */}
+            {view === 'stream' ? (
+              <iframe src={url!} title={`Campaign computer used by ${agentName}`} className="pointer-events-none size-full" />
+            ) : (
+              <LiveScreen campaignId={campaignId!} className="pointer-events-none size-full" />
+            )}
             <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg bg-black/55 px-2 py-1 text-[11px] font-semibold text-white opacity-0 backdrop-blur transition group-hover:opacity-100">
               <Expand className="size-3.5" /> Big screen
             </span>
@@ -118,7 +287,15 @@ export function ComputerPreview({ campaignId, sandbox, agentName }: { campaignId
         )}
       </button>
 
-      {url && <ComputerDialog open={big} onOpenChange={setBig} url={url} title="Campaign computer" subtitle="Live view. Agents work here; you can watch." />}
+      {showing && (
+        <ComputerDialog open={big} onOpenChange={setBig} title="Campaign computer" subtitle="Live view. Agents work here; you can watch.">
+          {view === 'stream' ? (
+            <iframe src={url!} title="Campaign computer" className="pointer-events-none size-full" />
+          ) : (
+            <LiveScreen campaignId={campaignId!} className="size-full" />
+          )}
+        </ComputerDialog>
+      )}
     </div>
   );
 }
@@ -126,19 +303,17 @@ export function ComputerPreview({ campaignId, sandbox, agentName }: { campaignId
 function ComputerDialog({
   open,
   onOpenChange,
-  url,
   title,
   subtitle,
   footer,
-  interactive = false,
+  children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  url: string | null;
   title: string;
   subtitle?: string;
   footer?: React.ReactNode;
-  interactive?: boolean;
+  children: React.ReactNode;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -155,15 +330,7 @@ function ComputerDialog({
               <X className="size-4" />
             </Dialog.Close>
           </div>
-          <div className="relative min-h-0 flex-1 bg-[#14151B]">
-            {url ? (
-              <iframe src={url} title={title} className={cn('size-full', !interactive && 'pointer-events-none')} allow="clipboard-read; clipboard-write" />
-            ) : (
-              <div className="flex size-full items-center justify-center text-sm text-white/70">
-                <Loader2 className="mr-2 size-5 animate-spin" /> Connecting…
-              </div>
-            )}
-          </div>
+          <div className="relative flex min-h-0 flex-1 bg-[#14151B]">{children}</div>
           {footer}
         </Dialog.Popup>
       </Dialog.Portal>
@@ -173,13 +340,14 @@ function ComputerDialog({
 
 export type LoginRequest = { taskId: string; agentName: string; reason: string; accent: string };
 
+type LoginSessionData = { view: View; url: string | null; campaignId: string; tab: string | null; pageUrl: string | null };
+
 /**
- * "Login now": wakes the computer and hands it to the user. They log in on the live screen (the
- * agent never sees it), then press "Done" and the agent continues.
+ * "Login now": hands the browser to the user (the agent's own tab). They log in on the live
+ * screen, so the agent never sees the password, then press "Done" and the agent continues.
  */
 export function LoginSession({ request, onClose, onDone }: { request: LoginRequest | null; onClose: () => void; onDone: () => void }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [pageUrl, setPageUrl] = useState<string | null>(null);
+  const [session, setSession] = useState<LoginSessionData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
   const taskId = request?.taskId ?? null;
@@ -187,7 +355,7 @@ export function LoginSession({ request, onClose, onDone }: { request: LoginReque
   useEffect(() => {
     if (!taskId) return;
     let cancelled = false;
-    setUrl(null);
+    setSession(null);
     setError(null);
     (async () => {
       try {
@@ -197,11 +365,8 @@ export function LoginSession({ request, onClose, onDone }: { request: LoginReque
           body: JSON.stringify({ action: 'login' }),
         });
         const data = await res.json().catch(() => null);
-        if (!res.ok || typeof data?.url !== 'string') throw new Error(typeof data?.error === 'string' ? data.error : 'Could not open the computer.');
-        if (!cancelled) {
-          setUrl(data.url);
-          setPageUrl(data.pageUrl ?? null);
-        }
+        if (!res.ok || (data?.view === 'stream' && typeof data?.url !== 'string')) throw new Error(typeof data?.error === 'string' ? data.error : 'Could not open the computer.');
+        if (!cancelled) setSession({ view: data.view === 'stream' ? 'stream' : 'live', url: data.url ?? null, campaignId: data.campaignId, tab: data.tab ?? null, pageUrl: data.pageUrl ?? null });
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Could not open the computer.');
       }
@@ -235,27 +400,39 @@ export function LoginSession({ request, onClose, onDone }: { request: LoginReque
     <ComputerDialog
       open={!!request}
       onOpenChange={(open) => !open && onClose()}
-      url={url}
-      interactive
       title={`${request?.agentName ?? 'Agent'} needs you`}
       subtitle={request?.reason}
       footer={
         <div className="flex flex-wrap items-center gap-3 border-t border-[#20212A]/[0.06] px-4 py-3" style={{ '--accent': request?.accent } as CSSProperties}>
           <KeyRound className="size-4 shrink-0 text-[#20212A]/45" />
           <p className="min-w-0 flex-1 text-xs text-[#20212A]/60">
-            You&apos;re in control of the screen{pageUrl ? ` (${pageUrl})` : ''}. Log in yourself; the agent never sees your password. Press Done when you&apos;re finished.
-            {error && <span className="mt-1 block font-medium text-[#B42318]" role="alert">{error}</span>}
+            You&apos;re in control of the browser{session?.pageUrl ? ` (${session.pageUrl})` : ''}. Click the page and type to log in yourself; the agent never sees your password. Press Done when you&apos;re finished.
+            {error && (
+              <span className="mt-1 block font-medium text-[#B42318]" role="alert">
+                {error}
+              </span>
+            )}
           </p>
           <button
             type="button"
             onClick={done}
-            disabled={finishing || !url}
+            disabled={finishing || !session}
             className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-white transition hover:brightness-110 active:scale-[0.98] disabled:opacity-40"
           >
             {finishing ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Done
           </button>
         </div>
       }
-    />
+    >
+      {!session ? (
+        <div className="flex size-full items-center justify-center text-sm text-white/70">
+          <Loader2 className="mr-2 size-5 animate-spin" /> Connecting…
+        </div>
+      ) : session.view === 'stream' ? (
+        <iframe src={session.url!} title="Campaign computer" className="size-full" allow="clipboard-read; clipboard-write" />
+      ) : (
+        <LiveScreen campaignId={session.campaignId} tab={session.tab} interactive wake className="size-full" />
+      )}
+    </ComputerDialog>
   );
 }

@@ -1,4 +1,5 @@
 import 'server-only';
+import { taskLimitProblem } from '@/lib/billing';
 import type { AgentSettings } from '@/lib/agent-settings';
 import { agentName } from '@/lib/ai/master-review';
 import { inngest } from '@/lib/inngest/client';
@@ -32,6 +33,9 @@ export async function startPlan(
     drafts: TaskDraft[];
   },
 ): Promise<ActionResult> {
+  // The plan's monthly allowance of AI team tasks.
+  const limit = await taskLimitProblem(uid, input.drafts.length).catch(() => null);
+  if (limit) return { ok: false, error: limit };
   let tasks;
   try {
     tasks = validatePlan(input.drafts, { now: Date.now(), timeZone: input.timeZone });

@@ -1,4 +1,5 @@
 import { getCurrentUser } from '@/lib/session';
+import { recordMedia } from '@/lib/media-library';
 import { getActiveCampaign } from '@/lib/campaigns';
 import { storageFolder, uploadFile } from '@/lib/storage/imagekit';
 import type { PostMedia } from '@/lib/posts/types';
@@ -31,7 +32,8 @@ export async function POST(request: Request) {
       mimeType: file.type,
       tags: ['post', 'upload'],
     });
-    const media: PostMedia = { url: stored.url, fileId: stored.fileId, name: stored.name, width: stored.width, height: stored.height, source: 'upload', originalUrl: null, transformation: null };
+    const media: PostMedia = { url: stored.url, fileId: stored.fileId, name: stored.name, kind: 'image', width: stored.width, height: stored.height, source: 'upload', originalUrl: null, transformation: null };
+    await recordMedia(user.uid, campaign?.id ?? null, media);
     return Response.json({ media });
   } catch (error) {
     console.error('Upload failed:', error);

@@ -1,10 +1,12 @@
 import 'server-only';
+import type { Brand } from '@/lib/brand';
 import { Agent, assistant, run, tool, user, type AgentInputItem } from '@openai/agents';
 import { z } from 'zod';
 import type { AgentSettings } from '@/lib/agent-settings';
 import { BROWSING_MODES, REPEAT_UNITS, SPECIALIST_IDS, type PlanWithTasks } from '@/lib/orchestration/types';
 import { getTask } from '@/lib/orchestration/store';
 import { addTaskInfo, answerQuestion, approvePlan, cancelPlan, rerunTask, startPlan, type ActionResult } from '@/lib/orchestration/service';
+import { getPostingAccounts } from '@/lib/integrations/store';
 import { AGENT_MODEL, getOpenAIClient } from './openai-client';
 import { buildMasterInstructions } from './agent-instructions';
 import type { ChatTurn } from './agents';
@@ -26,6 +28,10 @@ export type MasterRunContext = {
   plans: PlanWithTasks[];
   /** Ids of plans created during this reply, so one message never starts two plans. */
   createdPlans: string[];
+  /** The campaign's brand profile. */
+  brand?: Brand | null;
+  /** Filled in by streamMasterReply: the user's connected accounts (publishing is the Scheduler Agent's job). */
+  accounts?: { connected: boolean; accounts: { platform: string; label: string }[] };
 };
 
 const ctxOf = (runContext: unknown) => (runContext as { context: MasterRunContext }).context;
@@ -187,6 +193,10 @@ function getMaster() {
 /** Streams the Master Agent's reply. Tool calls run between text chunks. */
 export async function streamMasterReply(history: ChatTurn[], context: MasterRunContext, signal?: AbortSignal): Promise<ReadableStream<string>> {
   const input: AgentInputItem[] = history.map((turn) => (turn.role === 'user' ? user(turn.content) : assistant(turn.content)));
+  // The Master Agent never publishes itself: it knows which accounts are connected so it can plan
+  // a Scheduler Agent task (which schedules the post and saves it to the Posts page).
+  const posting = await getPostingAccounts(context.uid).catch(() => ({ connected: false, accounts: [] }));
+  context.accounts = { connected: posting.connected, accounts: posting.accounts.map((a) => ({ platform: a.platform, label: a.label })) };
   const result = await run(getMaster(), input, {
     stream: true,
     context,

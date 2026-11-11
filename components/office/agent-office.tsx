@@ -41,7 +41,7 @@ type Props = Selection & {
 };
 
 export function AgentOffice({ scene, fit = 'width', frameMs = FRAME_MS, className, selectedId, onSelect, statusOf }: Props) {
-  const label = `${scene.name}: ${scene.seats.map((s) => s.role.name).join(', ')} at work`;
+  const label = `${scene.name}: ${scene.seats.filter((s) => !s.vacant).map((s) => s.role.name).join(', ')} at work`;
   const sceneProps = { scene, frameMs, label, selectedId, onSelect, statusOf };
 
   if (fit === 'width') {
@@ -123,7 +123,8 @@ function Scene({ scene, frameMs, label, className, style, selectedId, onSelect, 
           // Start each agent on a different frame so they don't type in lockstep.
           offset={i * 3}
           selected={seat.id === selectedId}
-          onSelect={onSelect}
+          // A vacant ("TBD") desk can't be opened.
+          onSelect={seat.vacant ? undefined : onSelect}
           style={{
             left: pct(seat.x, scene.width),
             top: pct(seat.y, scene.height),
@@ -142,8 +143,8 @@ function Scene({ scene, frameMs, label, className, style, selectedId, onSelect, 
             seat={seat}
             delay={i * -0.8}
             selected={seat.id === selectedId}
-            onSelect={onSelect}
-            status={statusOf?.(seat.role.id) ?? null}
+            onSelect={seat.vacant ? undefined : onSelect}
+            status={seat.vacant ? null : (statusOf?.(seat.role.id) ?? null)}
             style={{ left: pct(seat.x + seat.width / 2, scene.width), top: pct(seat.y, scene.height) }}
           />
         ))}

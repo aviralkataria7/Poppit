@@ -1,18 +1,27 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Loader2, Power } from 'lucide-react';
 
-// "End campaign": stops the campaign's plans, saves the files on its computer to permanent storage
-// and shuts the computer down (done by the background worker). Asks for confirmation first.
+// "End campaign": stops the campaign's plans, saves the files its agents wrote on the campaign
+// computer to permanent storage and shuts the computer down (done by the background worker, usually
+// in seconds). Posts, drafts, research and results stay. Asks for confirmation first; while ending,
+// it re-checks every few seconds until the campaign shows as ended.
 
 export function EndCampaignButton({ campaignId, campaignName, status }: { campaignId: string; campaignName: string; status: 'active' | 'ending' | 'ended' }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Ending runs in the background: refresh until the server says it's done.
+  useEffect(() => {
+    if (status !== 'ending') return;
+    const timer = setInterval(() => router.refresh(), 3000);
+    return () => clearInterval(timer);
+  }, [status, router]);
 
   if (status !== 'active') {
     return (
@@ -49,7 +58,7 @@ export function EndCampaignButton({ campaignId, campaignName, status }: { campai
         <AlertDialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-3xl bg-white p-6 shadow-2xl outline-none transition-[opacity,scale] duration-150 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0">
           <AlertDialog.Title className="text-lg font-bold text-[#20212A]">End “{campaignName}”?</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-sm text-[#20212A]/60">
-            The team stops all its tasks. Files on the campaign computer are saved permanently, then the computer is shut down for good. This can&apos;t be undone.
+            The team stops all its tasks and the campaign computer is shut down for good (files the agents wrote there are saved first). Your posts, drafts, research and results stay. This can&apos;t be undone.
           </AlertDialog.Description>
           {error && (
             <p className="mt-3 text-sm text-[#B42318]" role="alert">

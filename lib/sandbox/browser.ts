@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Sandbox } from '@e2b/desktop';
 
-// Google Chrome inside the campaign sandbox, driven over the Chrome DevTools Protocol by a small
+// Google Chrome inside the campaign's E2B sandbox (BROWSER_PROVIDER=e2b; the default local Chrome
+// is lib/sandbox/local-chrome.ts, and lib/sandbox/computer.ts picks between them), driven over the Chrome DevTools Protocol by a small
 // helper script (lib/sandbox/assets/poppit_browser.py, standard-library Python) that is uploaded
 // into the sandbox. Agents act on pages by URL, visible text and selectors instead of screen
 // coordinates, which is far more reliable than clicking pixels, and every result reports the URL,
@@ -124,8 +125,8 @@ export type BrowserResult = {
   error?: string;
 };
 
-/** Runs one browser command in the sandbox. Never throws for page problems; they come back as data. */
-export async function browserCommand(sandbox: Sandbox, cmd: BrowserCommand): Promise<BrowserResult> {
+/** Runs one browser command in an E2B sandbox. Never throws for page problems; they come back as data. */
+export async function e2bBrowserCommand(sandbox: Sandbox, cmd: BrowserCommand): Promise<BrowserResult> {
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureBrowser(sandbox);
     const res = await run(sandbox, `python3 ${REMOTE_SCRIPT} ${quote(JSON.stringify(cmd))}`, 120_000);

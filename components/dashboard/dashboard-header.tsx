@@ -4,8 +4,10 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Menu } from '@base-ui/react/menu';
-import { Bell, ChevronDown, LogOut, Menu as MenuIcon, Plus, Search, Settings, UserRound } from 'lucide-react';
+import { ChevronDown, LogOut, Menu as MenuIcon, Plus, Settings, UserRound } from 'lucide-react';
 import { navForPath } from './nav';
+import { NotificationsBell } from './notifications-bell';
+import { SearchPalette } from './search-palette';
 import { useSidebar } from './sidebar-context';
 
 type HeaderUser = { name?: string; email?: string; picture?: string };
@@ -49,25 +51,9 @@ export function DashboardHeader({ user, campaignName }: { user: HeaderUser; camp
           <h1 className="truncate text-xl font-bold tracking-tight text-[#20212A] sm:text-2xl">{section.label}</h1>
         </div>
 
-        {/* Search (visual for now) */}
-        <label className="relative hidden w-full max-w-xs items-center md:flex">
-          <Search className="pointer-events-none absolute left-3.5 size-4 text-[#20212A]/40" />
-          <input
-            type="search"
-            placeholder="Search posts, agents…"
-            className="h-11 w-full rounded-2xl border border-transparent bg-white pl-10 pr-14 text-sm text-[#20212A] shadow-sm ring-1 ring-[#20212A]/5 outline-none transition placeholder:text-[#20212A]/40 focus:border-[#A98BFF] focus:ring-4 focus:ring-[#A98BFF]/15"
-          />
-          <kbd className="pointer-events-none absolute right-3 rounded-md border border-[#20212A]/10 bg-[#F7F6FA] px-1.5 py-0.5 text-[10px] font-medium text-[#20212A]/50">⌘K</kbd>
-        </label>
+        <SearchPalette />
 
-        <button
-          type="button"
-          aria-label="Notifications"
-          className="relative flex size-11 shrink-0 items-center justify-center rounded-2xl bg-white text-[#20212A]/70 shadow-sm ring-1 ring-[#20212A]/5 transition hover:text-[#20212A] active:scale-95"
-        >
-          <Bell className="size-5" />
-          <span className="absolute right-3 top-3 size-2 rounded-full bg-[#FF7777] ring-2 ring-white" />
-        </button>
+        <NotificationsBell />
 
         <Link
           href="/dashboard/posts/new"
@@ -95,7 +81,7 @@ export function DashboardHeader({ user, campaignName }: { user: HeaderUser; camp
                   {user.email && <p className="truncate text-xs text-[#20212A]/50">{user.email}</p>}
                 </div>
                 <Menu.Separator className="mx-2 my-1 h-px bg-[#20212A]/8" />
-                <Menu.LinkItem href="/dashboard/settings" className={menuItem}>
+                <Menu.LinkItem href="/dashboard/settings/profile" className={menuItem}>
                   <UserRound className="size-4 text-[#20212A]/50" /> Profile
                 </Menu.LinkItem>
                 <Menu.LinkItem href="/dashboard/settings" className={menuItem}>

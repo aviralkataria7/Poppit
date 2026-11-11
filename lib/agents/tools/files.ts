@@ -3,9 +3,11 @@ import path from 'node:path';
 import { tool } from '@openai/agents';
 import { z } from 'zod';
 import { listDir, mimeFor, readBytes, readText, removePath, writeText } from '@/lib/sandbox/files';
+import { listCampaignFiles, readCampaignFile, removeCampaignFile, writeCampaignFile } from '@/lib/sandbox/campaign-files';
 import { storageFolder, uploadFile } from '@/lib/storage/imagekit';
 import { ctxOf } from '../context';
-import { useSandbox } from '../sandbox-access';
+import { reportStep, useSandbox } from '../sandbox-access';
+import { browserProvider } from '@/lib/sandbox/computer';
 import { withUpdates } from '../guidance';
 
 // file_storage: the campaign's files. Everything lives under /campaign in the sandbox:
@@ -32,7 +34,15 @@ export const fileStorageTool = tool({
 
 async function fileAction(ctx: ReturnType<typeof ctxOf>, args: z.infer<typeof params>): Promise<string> {
     try {
-      const sandbox = await useSandbox(ctx, args.action === 'upload' ? `Uploading ${path.posix.basename(args.path)}` : `${args.action === 'write' ? 'Saving' : 'Reading'} files`);
+      const step = args.action === 'upload' ? `Uploading ${path.posix.basename(args.path)}` : `${args.action === 'write' ? 'Saving' : 'Reading'} files`;
+      // Local Chrome has no desktop: the /campaign folder is kept in the database (no browser needed).
+      if (browserProvider() === 'local') {
+        if (!ctx.campaignId) return 'File storage needs a campaign.';
+        await reportStep(ctx, step);
+        return await localFileAction(ctx, args);
+      }
+      const sandbox = (await useSandbox(ctx, step)).sandbox;
+      if (!sandbox) return 'File storage is not available on this computer.';
       switch (args.action) {
         case 'read':
           return await readText(sandbox, args.path);
@@ -57,4 +67,31 @@ async function fileAction(ctx: ReturnType<typeof ctxOf>, args: z.infer<typeof pa
     } catch (error) {
       return `File error: ${error instanceof Error ? error.message : String(error)}`;
     }
+}
+
+/** The same actions on the database-backed /campaign folder (lib/sandbox/campaign-files.ts). */
+async function localFileAction(ctx: ReturnType<typeof ctxOf>, args: z.infer<typeof params>): Promise<string> {
+  const campaignId = ctx.campaignId!;
+  switch (args.action) {
+    case 'read': {
+      const text = await readCampaignFile(campaignId, args.path);
+      return text.length > 20_000 ? `${text.slice(0, 20_000)}\n…(truncated)` : text;
+    }
+    case 'write': {
+      if (args.content === null) return 'write needs content.';
+      return `Saved ${await writeCampaignFile(campaignId, args.path, args.content)}.`;
+    }
+    case 'list': {
+      const entries = await listCampaignFiles(campaignId, args.path);
+      return entries.length ? entries.map((e) => `${e.type === 'dir' ? '[dir] ' : ''}${e.path}${e.type === 'dir' ? '' : ` (${e.size} bytes)`}`).join('\n') : '(empty)';
+    }
+    case 'delete':
+      return `Deleted ${await removeCampaignFile(campaignId, args.path)}.`;
+    case 'upload': {
+      const text = await readCampaignFile(campaignId, args.path);
+      const name = path.posix.basename(args.path);
+      const stored = await uploadFile({ data: new TextEncoder().encode(text), name, folder: storageFolder(ctx.uid, ctx.campaignId, 'files'), mimeType: mimeFor(name), tags: [ctx.agentType] });
+      return JSON.stringify({ url: stored.url, name: stored.name, mimeType: mimeFor(name), size: stored.size, sandboxPath: args.path });
+    }
+  }
 }

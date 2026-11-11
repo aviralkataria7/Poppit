@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { recordMedia } from '@/lib/media-library';
 import { getCurrentUser } from '@/lib/session';
 import { getActiveCampaign } from '@/lib/campaigns';
 import { generateImage } from '@/lib/ai/images';
@@ -32,9 +33,15 @@ export async function POST(request: Request) {
       name: `post-${Date.now()}`,
     });
     const media: PostMedia = { url: image.url, fileId: image.fileId, name: image.name, width: image.width, height: image.height, source: 'generated', originalUrl: null, transformation: null };
+    await recordMedia(user.uid, campaign?.id ?? null, media);
     return Response.json({ media, provider: image.provider });
   } catch (error) {
     console.error('Image generation failed:', error);
-    return Response.json({ error: error instanceof Error ? error.message : 'Image generation failed.' }, { status: 502 });
+    // The library's messages are written for the AI agents; show people a plain one.
+    const text = error instanceof Error ? error.message : '';
+    const message = /isn.t set up|IMAGEKIT|GEMINI|Missing/i.test(text)
+      ? 'Image generation isn’t set up yet. Add the ImageKit and Gemini keys (see .env.example), then try again.'
+      : 'Image generation failed. Please try again in a moment.';
+    return Response.json({ error: message }, { status: 502 });
   }
 }

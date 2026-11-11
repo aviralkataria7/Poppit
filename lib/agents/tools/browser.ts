@@ -1,7 +1,8 @@
 import 'server-only';
 import { tool } from '@openai/agents';
 import { z } from 'zod';
-import { browserCommand, tabFor, type BrowserResult } from '@/lib/sandbox/browser';
+import { tabFor, type BrowserResult } from '@/lib/sandbox/browser';
+import { browserCommand } from '@/lib/sandbox/computer';
 import { currentLockHolder } from '@/lib/sandbox/lock';
 import { ctxOf } from '../context';
 import { takeStep, withUpdates } from '../guidance';

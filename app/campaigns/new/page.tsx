@@ -3,7 +3,6 @@ import Link from 'next/link';
 import { X } from 'lucide-react';
 import { requireUser } from '@/lib/session';
 import { listUserCampaigns } from '@/lib/campaigns';
-import { listOffices } from '@/lib/offices';
 import { AppShell } from '@/components/app-shell';
 import { CreateCampaignWizard } from '@/components/campaign/create-campaign-wizard';
 
@@ -13,7 +12,7 @@ export const metadata: Metadata = { title: 'Create campaign · Poppit' };
 // reach it from the campaign switcher's "Create new campaign".
 export default async function NewCampaignPage() {
   const user = await requireUser();
-  const [campaigns, offices] = await Promise.all([listUserCampaigns(user.uid), listOffices()]);
+  const campaigns = await listUserCampaigns(user.uid);
 
   return (
     <AppShell user={user}>
@@ -24,7 +23,7 @@ export default async function NewCampaignPage() {
           </Link>
         </div>
       )}
-      <CreateCampaignWizard offices={offices} />
+      <CreateCampaignWizard />
     </AppShell>
   );
 }

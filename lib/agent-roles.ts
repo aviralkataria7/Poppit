@@ -35,8 +35,8 @@ export const AGENT_ROLES: AgentRole[] = [
   {
     id: 'scheduler', name: 'Scheduler Agent', emoji: '📅', accent: '#7C3AED', tint: '#F1EAFE',
     tagline: 'Plans and schedules posts at the best times',
-    greeting: "Hello! I plan your calendar and post when your audience is most active. What's coming up?",
-    suggestions: ['What are you working on?', 'When is the best time to post on LinkedIn?', 'How often should I post?'],
+    greeting: "Hello! I schedule and publish your posts on your connected accounts, at the times your audience is most active. What's coming up?",
+    suggestions: ['What are you working on?', 'When is the best time to post on Instagram?', 'How often should I post?'],
   },
   {
     id: 'analytics', name: 'Analytics Agent', emoji: '📊', accent: '#0F8A5F', tint: '#E3F6EE',
@@ -78,14 +78,31 @@ export const MASTER_ROLE: AgentRole = {
   id: 'master', name: 'Master Agent', emoji: '🧭', accent: '#E0483E', tint: '#FFECEA',
   tagline: 'Plans the work and coordinates your team',
   greeting: "Hi! I lead your AI team. Tell me what you need. I'll plan it, hand tasks to the right agents, keep track of progress and bring you the results.",
-  suggestions: ['Plan a product launch week on Instagram', 'Create a month of LinkedIn content', 'Find out why my engagement dropped and fix it'],
+  suggestions: ['Plan a product launch week on Instagram', 'Create a month of Reels and Shorts ideas', 'Find out why my engagement dropped and fix it'],
 };
 
 /** The Master Agent as shown in the UI (no office seat, emoji avatar). */
 export const MASTER_AGENT: WorkspaceAgent = { id: MASTER_ROLE.id, role: MASTER_ROLE, avatar: null };
 
+/** A desk with no agent yet (offices can have more desks than the team has roles). */
+export const TBD_ROLE: AgentRole = {
+  id: 'tbd',
+  name: 'TBD',
+  emoji: '⏳',
+  tagline: 'A new teammate is coming',
+  greeting: '',
+  suggestions: [],
+  accent: '#8C8C99',
+  tint: '#EEEEF2',
+};
+
+/** The four specialists who sit at desks (Research, Creator, Scheduler, Analytics). */
+const DESK_TEAM = ['research', 'creator', 'scheduler', 'analytics'];
+
+/** Desk 1 gets the first specialist, and so on; desks beyond the team are "TBD". */
 export function roleForDesk(index: number): AgentRole {
-  return AGENT_ROLES[index % AGENT_ROLES.length];
+  const id = DESK_TEAM[index];
+  return (id && AGENT_ROLES.find((r) => r.id === id)) || TBD_ROLE;
 }
 
 /** An agent as shown in the UI: its seat in the office plus its role on the team. */
@@ -103,6 +120,6 @@ const FALLBACK_TEAM_SIZE = 4;
 /** The campaign's AI team: one agent per office seat, or a default team if there is no scene. */
 export function teamFor(scene: OfficeScene | null): WorkspaceAgent[] {
   return scene
-    ? scene.seats.map((seat) => ({ id: seat.id, role: seat.role, avatar: seat.character.frames[0] }))
+    ? scene.seats.filter((seat) => !seat.vacant).map((seat) => ({ id: seat.id, role: seat.role, avatar: seat.character.frames[0] }))
     : AGENT_ROLES.slice(0, FALLBACK_TEAM_SIZE).map((role) => ({ id: role.id, role, avatar: null }));
 }

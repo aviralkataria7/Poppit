@@ -208,7 +208,7 @@ export type TaskRun = {
 /** A web page an agent used. */
 export type Source = { url: string; title: string | null };
 
-export const SOCIAL_PLATFORMS = ['instagram', 'tiktok', 'youtube', 'x', 'linkedin', 'facebook', 'pinterest', 'threads', 'reddit', 'other'] as const;
+export const SOCIAL_PLATFORMS = ['instagram', 'youtube', 'x', 'linkedin', 'facebook', 'pinterest', 'threads', 'reddit', 'other'] as const;
 export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number];
 
 export const DRAFT_TYPES = ['post', 'caption', 'thread', 'reel_script', 'story', 'carousel', 'idea', 'other'] as const;

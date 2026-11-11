@@ -1,7 +1,8 @@
 import 'server-only';
 import { tool } from '@openai/agents';
 import { z } from 'zod';
-import { browserCommand, tabFor } from '@/lib/sandbox/browser';
+import { tabFor } from '@/lib/sandbox/browser';
+import { browserCommand } from '@/lib/sandbox/computer';
 import { currentLockHolder } from '@/lib/sandbox/lock';
 import { saveResearch } from '@/lib/orchestration/store';
 import { SOCIAL_PLATFORMS } from '@/lib/orchestration/types';
@@ -14,7 +15,7 @@ import { browserReport, recordSource } from './browser';
 //   platform_search  search a social platform (or Google/YouTube/the web) in the campaign browser
 //   save_research    save findings with their sources to the database (users/{uid}/research)
 
-const PLATFORMS = ['google', 'youtube', 'instagram', 'tiktok', 'x', 'linkedin', 'reddit', 'facebook', 'pinterest', 'web'] as const;
+const PLATFORMS = ['google', 'youtube', 'instagram', 'x', 'linkedin', 'reddit', 'facebook', 'pinterest', 'web'] as const;
 
 /** Where a search goes. Platforms that need an account say so, so the agent can ask for a login. */
 function searchUrl(platform: (typeof PLATFORMS)[number], query: string): { url: string; note?: string } {
@@ -30,9 +31,6 @@ function searchUrl(platform: (typeof PLATFORMS)[number], query: string): { url: 
       if (query.trim().startsWith('@')) return { url: `https://www.instagram.com/${encodeURIComponent(bare)}/` };
       if (query.trim().startsWith('#')) return { url: `https://www.instagram.com/explore/tags/${encodeURIComponent(bare)}/`, note: 'Hashtag pages usually need a login.' };
       return { url: `https://www.google.com/search?q=${encodeURIComponent(`site:instagram.com ${query}`)}` };
-    case 'tiktok':
-      if (query.trim().startsWith('@')) return { url: `https://www.tiktok.com/@${encodeURIComponent(bare)}` };
-      return { url: `https://www.tiktok.com/search?q=${q}` };
     case 'x':
       return { url: `https://x.com/search?q=${q}&f=live`, note: 'X search needs a login.' };
     case 'linkedin':
@@ -51,10 +49,10 @@ function searchUrl(platform: (typeof PLATFORMS)[number], query: string): { url: 
 export const platformSearchTool = tool({
   name: 'platform_search',
   description:
-    'Search a specific platform in the campaign browser: web (Bing; best for general searches), youtube, instagram (@handle for a profile, #tag for a hashtag), tiktok, x, linkedin, reddit, facebook, pinterest, or google (often shows a human check, so prefer web). Use for live or in-depth research only, after your own knowledge. Returns the results page; then open or read what matters with the browser tool.',
+    'Search a specific platform in the campaign browser: web (Bing; best for general searches), youtube, instagram (@handle for a profile, #tag for a hashtag), x, linkedin, reddit, facebook, pinterest, or google (often shows a human check, so prefer web). Use for live or in-depth research only, after your own knowledge. Returns the results page; then open or read what matters with the browser tool.',
   parameters: z.object({
     platform: z.enum(PLATFORMS),
-    query: z.string().describe('What to search for. Instagram/TikTok: "@handle" opens a profile, "#tag" a hashtag.'),
+    query: z.string().describe('What to search for. Instagram: "@handle" opens a profile, "#tag" a hashtag.'),
   }),
   isEnabled: ({ runContext }) => (runContext.context as { browsing?: string } | undefined)?.browsing !== 'off',
   timeoutMs: 150_000,

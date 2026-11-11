@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { requireUser } from '@/lib/session';
 import { getActiveCampaign } from '@/lib/campaigns';
 import { getPost } from '@/lib/posts/store';
+import { getPostingAccounts } from '@/lib/integrations/store';
 import { isEditable } from '@/lib/posts/types';
 import { PostComposer } from '@/components/posts/post-composer';
 
@@ -15,7 +16,7 @@ export default async function EditPostPage({ params }: { params: Promise<{ postI
   if (!campaign) redirect('/campaigns/new');
 
   const { postId } = await params;
-  const post = /^[A-Za-z0-9]{1,64}$/.test(postId) ? await getPost(user.uid, postId) : null;
+  const [post, connection] = await Promise.all([/^[A-Za-z0-9]{1,64}$/.test(postId) ? getPost(user.uid, postId) : null, getPostingAccounts(user.uid)]);
   if (!post || !isEditable(post)) redirect('/dashboard/posts');
 
   return (
@@ -23,6 +24,7 @@ export default async function EditPostPage({ params }: { params: Promise<{ postI
       key={post.id}
       account={campaign.name}
       postId={post.id}
+      connection={connection}
       initial={{
         title: post.title,
         caption: post.caption,
@@ -32,6 +34,8 @@ export default async function EditPostPage({ params }: { params: Promise<{ postI
         draftId: post.draftId,
         status: post.status,
         schedule: post.scheduledLocal && post.timeZone ? { ...post.scheduledLocal, timeZone: post.timeZone } : null,
+        targets: post.targets,
+        options: post.options,
       }}
     />
   );

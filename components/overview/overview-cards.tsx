@@ -66,10 +66,6 @@ function GhostLink({ href, children }: { href: string; children: React.ReactNode
 
 const PLATFORMS: Record<Platform, { label: string; Icon: LucideIcon; color: string; tint: string }> = {
   instagram: { label: 'Instagram', Icon: Instagram, color: '#E1306C', tint: '#FFE9F1' },
-  x: { label: 'X', Icon: Twitter, color: '#20212A', tint: '#EEEEF2' },
-  linkedin: { label: 'LinkedIn', Icon: Linkedin, color: '#0A66C2', tint: '#E5F0FB' },
-  facebook: { label: 'Facebook', Icon: Facebook, color: '#1877F2', tint: '#E7F0FE' },
-  tiktok: { label: 'TikTok', Icon: Music2, color: '#20212A', tint: '#EEEEF2' },
   youtube: { label: 'YouTube', Icon: Youtube, color: '#FF0033', tint: '#FFE8EC' },
 };
 

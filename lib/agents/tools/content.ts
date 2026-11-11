@@ -1,7 +1,8 @@
 import 'server-only';
+import { specialistModel, withModel } from '@/lib/ai/models';
 import { Agent, run, tool } from '@openai/agents';
 import { z } from 'zod';
-import { AGENT_MODEL } from '@/lib/ai/openai-client';
+
 import { saveDraft, updateDraft } from '@/lib/orchestration/store';
 import { DRAFT_TYPES, SOCIAL_PLATFORMS, type SocialPlatform } from '@/lib/orchestration/types';
 import { ctxOf, type AgentTaskContext } from '../context';
@@ -17,7 +18,6 @@ import { reportStep } from '../sandbox-access';
 
 const PLATFORM_RULES: Record<SocialPlatform, string> = {
   instagram: 'Instagram: hook in the first line (shown before "more"), up to 2,200 characters, line breaks for readability, 3–8 relevant hashtags at the end, one clear CTA.',
-  tiktok: 'TikTok: short punchy caption (under 150 characters works best), 3–5 hashtags, speak to the video; scripts use a 1–2 second hook, quick beats, on-screen text cues.',
   youtube: 'YouTube: title under 70 characters with the keyword up front; description opens with a 2-line summary, then details, links and 3–5 hashtags; Shorts captions are brief.',
   x: 'X: 280 characters per post; threads number each post (1/, 2/…), the first post must stand alone as the hook; 0–2 hashtags.',
   linkedin: 'LinkedIn: professional, first 2 lines are the hook (before "see more"), short paragraphs, up to 3,000 characters, 3–5 hashtags, end with a question or CTA.',
@@ -29,7 +29,7 @@ const PLATFORM_RULES: Record<SocialPlatform, string> = {
 };
 
 const PLATFORM_NAMES: Record<SocialPlatform, string> = {
-  instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', x: 'X', linkedin: 'LinkedIn', facebook: 'Facebook',
+  instagram: 'Instagram', youtube: 'YouTube', x: 'X', linkedin: 'LinkedIn', facebook: 'Facebook',
   pinterest: 'Pinterest', threads: 'Threads', reddit: 'Reddit', other: 'social',
 };
 
@@ -62,7 +62,7 @@ let writers: {
 
 function getWriters() {
   if (!writers) {
-    const model = AGENT_MODEL ? { model: AGENT_MODEL } : {};
+    const model = withModel(specialistModel());
     writers = {
       post: new Agent({ name: 'Post writer', instructions: SOCIAL_WRITER, outputType: postSchema, ...model }),
       hashtags: new Agent({
@@ -113,7 +113,7 @@ export const writePostTool = tool({
 export const suggestHashtagsTool = tool({
   name: 'suggest_hashtags',
   description: 'Suggest a balanced set of hashtags (broad, niche, community, branded) for a platform and topic.',
-  parameters: z.object({ platform, topic: z.string(), count: z.number().int().describe('How many, e.g. 5 for Instagram, 3 for TikTok.') }),
+  parameters: z.object({ platform, topic: z.string(), count: z.number().int().describe('How many, e.g. 5 for Instagram, 3 for YouTube.') }),
   timeoutMs: 60_000,
   execute: async ({ platform: p, topic, count }, runContext) => {
     const ctx = ctxOf(runContext);

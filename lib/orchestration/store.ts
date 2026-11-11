@@ -1,6 +1,6 @@
 import 'server-only';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { Timestamp, type DocumentData, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { Timestamp, type DocumentData, type DocumentReference, type DocumentSnapshot, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { DEFAULT_SETTINGS, type AgentSettings } from '@/lib/agent-settings';
 import type { ValidTaskDraft } from './plan-graph';
@@ -426,13 +426,41 @@ export async function pendingTaskRefs(uid: string, planId: string): Promise<Docu
   return snap.docs.map((d) => d.ref);
 }
 
+/** Firestore's "this query needs an index" error (FAILED_PRECONDITION). */
+const needsIndex = (error: unknown) => (error as { code?: number })?.code === 9 && /index/i.test(String((error as Error)?.message));
+let warnedIndex = false;
+
 /**
- * Pending tasks of every user due by `horizon` (overdue ones included). Needs the collection-group
- * index on tasks (status, scheduledAt) from firestore.indexes.json.
+ * Tasks of every user with `status` and scheduledAt <= `before`. Uses the collection-group index
+ * on tasks (status, scheduledAt) from firestore.indexes.json. Until that index exists, falls back
+ * to one query per user on status alone (indexed automatically), filtering the time in memory:
+ * fine for a modest number of users, so scheduling keeps working before the index is created.
  */
+async function tasksDueWithStatus(status: 'pending' | 'queued', before: number, limit: number): Promise<QueryDocumentSnapshot[]> {
+  try {
+    const snap = await db().collectionGroup('tasks').where('status', '==', status).where('scheduledAt', '<=', ts(before)).limit(limit).get();
+    return snap.docs;
+  } catch (error) {
+    if (!needsIndex(error)) throw error;
+    if (!warnedIndex) {
+      warnedIndex = true;
+      console.warn('Firestore index tasks (status, scheduledAt) is missing; using the slower per-user query. Create it from firestore.indexes.json (or the link in the Firestore error) to speed this up.');
+    }
+    const out: QueryDocumentSnapshot[] = [];
+    for (const user of await db().collection('users').listDocuments()) {
+      const snap = await user.collection('tasks').where('status', '==', status).get();
+      for (const d of snap.docs) {
+        if (ms(d.get('scheduledAt')) <= before) out.push(d);
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
+  }
+}
+
+/** Pending tasks of every user due by `horizon` (overdue ones included). */
 export async function findDueTaskRefs(horizon: number, limit: number): Promise<DocumentReference[]> {
-  const snap = await db().collectionGroup('tasks').where('status', '==', 'pending').where('scheduledAt', '<=', ts(horizon)).limit(limit).get();
-  return snap.docs.map((d) => d.ref);
+  return (await tasksDueWithStatus('pending', horizon, limit)).map((d) => d.ref);
 }
 
 /**
@@ -440,8 +468,8 @@ export async function findDueTaskRefs(horizon: number, limit: number): Promise<D
  * their event failed. Returned with their existing runId, so re-sending can't start a second run.
  */
 export async function findStuckQueued(before: number, limit: number): Promise<TaskExecuteData[]> {
-  const snap = await db().collectionGroup('tasks').where('status', '==', 'queued').where('scheduledAt', '<=', ts(before)).limit(limit).get();
-  return snap.docs
+  const docs = await tasksDueWithStatus('queued', before, limit);
+  return docs
     .filter((d) => d.get('runId'))
     .map((d) => ({
       uid: d.ref.parent.parent!.id,
@@ -468,11 +496,16 @@ const dependencyMet = (s: DocumentSnapshot) => {
  * gets a new runId (also the event id), so every run is distinct and can only be started once.
  * Tasks that changed meanwhile, or were queued by an overlapping call, are left alone.
  */
+/** Follow-up tasks timed within this long of their plan's creation start when their prerequisites finish. */
+const START_WHEN_READY_MS = 30 * 60_000;
+
 export async function queueTaskRefs(refs: DocumentReference[], horizon: number): Promise<TaskExecuteData[]> {
   if (refs.length === 0) return [];
   return db().runTransaction(async (tx) => {
     const snaps = await tx.getAll(...refs);
-    const due = snaps.filter((s) => s.exists && s.get('status') === 'pending' && ms(s.get('scheduledAt')) <= horizon);
+    const startsWhenReady = (s: DocumentSnapshot) =>
+      ((s.get('dependsOn') ?? []) as string[]).length > 0 && !s.get('repeat') && ms(s.get('scheduledAt')) - ms(s.get('createdAt')) <= START_WHEN_READY_MS;
+    const due = snaps.filter((s) => s.exists && s.get('status') === 'pending' && (ms(s.get('scheduledAt')) <= horizon || startsWhenReady(s)));
 
     // Dependencies live in the same user's tasks collection.
     const depRefs = new Map<string, DocumentReference>();
@@ -492,13 +525,19 @@ export async function queueTaskRefs(refs: DocumentReference[], horizon: number):
       if (!deps.every((id) => depDone.get(s.ref.parent.doc(id).path))) continue;
       const dispatch = (s.get('dispatchCount') ?? 0) + 1;
       const runId = `${s.id}-${dispatch}`;
-      tx.update(s.ref, { status: 'queued', runId, dispatchCount: dispatch, queuedAt: now });
+      // A follow-up task whose time was only spacing after its prerequisites (set within 30
+      // minutes of the plan, not repeating) starts as soon as they finish, instead of idling
+      // until that time. Times further out are real schedules ("tomorrow at 9") and are kept.
+      let scheduledAt = ms(s.get('scheduledAt'));
+      const spacingOnly = deps.length > 0 && !s.get('repeat') && scheduledAt > now.toMillis() && scheduledAt - ms(s.get('createdAt')) <= START_WHEN_READY_MS;
+      if (spacingOnly) scheduledAt = now.toMillis();
+      tx.update(s.ref, { status: 'queued', runId, dispatchCount: dispatch, queuedAt: now, ...(spacingOnly ? { scheduledAt: now } : {}) });
       queued.push({
         uid: s.ref.parent.parent!.id,
         taskId: s.id,
         runId,
         agentType: s.get('agentType') ?? s.get('agentId'),
-        scheduledAt: ms(s.get('scheduledAt')),
+        scheduledAt,
       });
     }
     return queued;

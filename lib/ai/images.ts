@@ -35,7 +35,7 @@ export function defaultImageProvider(): ImageProvider {
 function providerOrder(): ImageProvider[] {
   const configured: ImageProvider[] = [];
   if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) configured.push('gemini');
-  if (process.env.IMAGEKIT_URL_ENDPOINT && process.env.IMAGEKIT_PRIVATE_KEY) configured.push('imagekit');
+  if (process.env.IMAGEKIT_URL_ENDPOINT && (process.env.IMAGEKIT_PRIVATE_KEY || process.env.IMAGEKIT_API_KEY)) configured.push('imagekit');
   if (process.env.OPENAI_API_KEY) configured.push('openai');
   const first = defaultImageProvider();
   return configured.includes(first) ? [first, ...configured.filter((p) => p !== first)] : configured;
@@ -92,7 +92,7 @@ export async function generateImage(input: {
   name: string;
 }): Promise<StoredFile & { provider: ImageProvider; mimeType: string }> {
   // Images are kept on ImageKit; without it there is nowhere to store them, so don't generate.
-  if (!process.env.IMAGEKIT_PRIVATE_KEY) {
+  if (!process.env.IMAGEKIT_PRIVATE_KEY && !process.env.IMAGEKIT_API_KEY) {
     throw new Error("Image storage (ImageKit) isn't set up yet, so images can't be created right now. Don't retry; continue without the image and say so.");
   }
   const order = providerOrder();

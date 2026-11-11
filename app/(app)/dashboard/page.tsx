@@ -21,7 +21,7 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
 
   const [offices, overview, scene, { agent }] = await Promise.all([
     listOffices(),
-    getOverview(campaign.id),
+    getOverview(user.uid, campaign.id),
     getOfficeScene(campaign.officeId),
     searchParams,
   ]);

@@ -1,12 +1,12 @@
 'use client';
 
-import { Bookmark, Heart, ImageIcon, MessageCircle, MoreHorizontal, Send, ThumbsUp } from 'lucide-react';
+import { Bookmark, Heart, ImageIcon, MessageCircle, MoreHorizontal, Music2, Plus, Send, Share2, ThumbsUp, Video } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { thumbnail } from '@/lib/imagekit/transformations';
 import type { PostMedia, PostPlatform } from '@/lib/posts/types';
+import { MediaThumb } from './media-thumb';
 
 // Live previews of a post as each platform shows it. They update as the user types, picks images
-// or saves an edit, so the editor always shows the real result.
+// or saves an edit, so the editor always shows the real result. Videos play muted, on a loop.
 
 export type PreviewData = {
   title: string;
@@ -27,17 +27,16 @@ function Avatar({ account, className }: { account: string; className?: string })
   );
 }
 
-function Picture({ media, className, width }: { media: PostMedia | null; className?: string; width: number }) {
+function Picture({ media, className, width, empty = 'Your image' }: { media: PostMedia | null; className?: string; width: number; empty?: string }) {
   if (!media) {
     return (
       <div className={cn('flex flex-col items-center justify-center gap-1.5 bg-[#F4F2F9] text-[#20212A]/30', className)}>
-        <ImageIcon className="size-8" />
-        <span className="text-xs font-medium">Your image</span>
+        {empty === 'Your video' ? <Video className="size-8" /> : <ImageIcon className="size-8" />}
+        <span className="text-xs font-medium">{empty}</span>
       </div>
     );
   }
-  // eslint-disable-next-line @next/next/no-img-element -- ImageKit URL, resized by ImageKit
-  return <img src={thumbnail(media.url, width)} alt={media.name} className={cn('object-cover', className)} />;
+  return <MediaThumb media={media} width={width} playable className={className} />;
 }
 
 /** Caption text with hashtags highlighted. */
@@ -84,7 +83,7 @@ function YouTubePreview({ data }: { data: PreviewData }) {
   return (
     <div className="overflow-hidden rounded-2xl bg-white text-[#0F0F0F] ring-1 ring-black/10">
       <div className="relative">
-        <Picture media={data.media} width={960} className="aspect-video w-full" />
+        <Picture media={data.media} width={960} empty="Your video" className="aspect-video w-full" />
         <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-semibold text-white">0:45</span>
       </div>
       <div className="flex gap-3 p-3">
