@@ -17,7 +17,7 @@
 // and sends a `task/execute` event per task; the executor waits until the task's time and runs it.
 
 /** Specialist agents that can be assigned tasks (they match `AgentRole.id`). */
-export const SPECIALIST_IDS = ['research', 'creator', 'scheduler', 'analytics'] as const;
+export const SPECIALIST_IDS = ['research', 'creator', 'scheduler', 'analytics', 'video'] as const;
 export type SpecialistId = (typeof SPECIALIST_IDS)[number];
 
 export const MASTER_ID = 'master' as const;
@@ -228,6 +228,8 @@ export type Draft = {
   hashtags: string[];
   imageUrls: string[];
   notes: string | null;
+  /** Set when the draft is a Video Studio project's video (edit it there). */
+  videoProjectId: string | null;
   /** draft → (later) scheduled / published; discarded when a revision replaced it. */
   status: 'draft' | 'discarded';
   createdAt: number;
@@ -317,7 +319,13 @@ export type AgentStatus = {
 
 export type CampaignAgentStatus = {
   campaignId: string;
-  sandbox: { state: SandboxState; lockedBy: 'agent' | 'user' | null; agentType: SpecialistId | null };
+  sandbox: {
+    state: SandboxState;
+    lockedBy: 'agent' | 'user' | null;
+    agentType: SpecialistId | null;
+    /** Whether the Computer tab's live view adds anything: false when the browser is a visible window on this machine (you watch it there). */
+    liveView: boolean;
+  };
   agents: AgentStatus[];
   /** Server time, so clients can compute elapsed time without trusting their clock. */
   now: number;

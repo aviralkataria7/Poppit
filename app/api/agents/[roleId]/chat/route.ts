@@ -8,7 +8,12 @@ import { AGENT_ROLES, MASTER_ROLE } from '@/lib/agent-roles';
 import { AUTONOMY_LEVELS, TONES } from '@/lib/agent-settings';
 import { streamAgentReply, type ChatTurn } from '@/lib/ai/agents';
 import { streamMasterReply } from '@/lib/ai/master-chat';
-import { listChatMessages, newChatMessageId, saveChatMessage } from '@/lib/agent-chats';
+import { AiKeysMissingError } from '@/lib/integrations/ai-keys';
+import { attachmentLines, listChatMessages, newChatMessageId, saveChatMessage } from '@/lib/agent-chats';
+import { MAX_DOCUMENTS_CHARS, MAX_DOCUMENT_CHARS, documentLines } from '@/lib/chat-documents';
+import { imagekitUrlEndpoint } from '@/lib/storage/imagekit';
+import { driveIdOf } from '@/lib/drive/links';
+import { isUsersDriveFile } from '@/lib/drive/files';
 import { listRecentPlans } from '@/lib/orchestration/store';
 import { MASTER_ID, isChatAgentId } from '@/lib/orchestration/types';
 import { isValidTimeZone } from '@/lib/orchestration/repeat';
@@ -29,9 +34,22 @@ const MAX_CONTEXT_MESSAGES = 40;
 // Plans shown to the agents as context.
 const CONTEXT_PLANS = 5;
 const MAX_MESSAGE_CHARS = 4000;
+// Text-file contents from earlier messages sent with each request (the new message's files always go).
+const MAX_HISTORY_DOCUMENT_CHARS = 150_000;
 
 const bodySchema = z.object({
-  text: z.string().trim().min(1).max(MAX_MESSAGE_CHARS),
+  text: z.string().trim().max(MAX_MESSAGE_CHARS),
+  /** Files the user attached (already uploaded to the user's ImageKit folder). */
+  attachments: z
+    .array(z.object({ type: z.enum(['image', 'video', 'audio']), url: z.string().url().max(1000), name: z.string().max(200) }))
+    .max(6)
+    .optional(),
+  /** Text files the user attached, read in the browser (their contents, not a link). */
+  documents: z
+    .array(z.object({ name: z.string().trim().min(1).max(200), text: z.string().max(MAX_DOCUMENT_CHARS) }))
+    .max(6)
+    .refine((docs) => docs.reduce((n, d) => n + d.text.length, 0) <= MAX_DOCUMENTS_CHARS)
+    .optional(),
   /** The user's IANA time zone, so the Master Agent schedules in their local time. */
   timeZone: z.string().max(64).optional(),
   settings: z.object({
@@ -52,21 +70,48 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'Invalid chat request.' }, { status: 400 });
   const { text, settings } = parsed.data;
+  // Only files in our own ImageKit storage (uploaded through Poppit), or Google Drive files the user
+  // added through Poppit (a reference; the file stays in their Drive), are accepted.
+  const ikBase = (() => {
+    try {
+      return imagekitUrlEndpoint();
+    } catch {
+      return null;
+    }
+  })();
+  const checked = await Promise.all(
+    (parsed.data.attachments ?? []).map(async (a) => {
+      if (ikBase && a.url.startsWith(`${ikBase}/`)) return a;
+      const driveId = driveIdOf(a.url);
+      return driveId && (await isUsersDriveFile(user.uid, driveId).catch(() => false)) ? a : null;
+    }),
+  );
+  const attachments = checked.filter((a): a is NonNullable<typeof a> => a !== null);
+  const documents = (parsed.data.documents ?? []).filter((d) => d.text.trim());
+  if (attachments.length + documents.length > 6) return Response.json({ error: 'Attach up to 6 files to a message.' }, { status: 400 });
+  if (!text && !attachments.length && !documents.length) return Response.json({ error: 'Write a message or attach a file.' }, { status: 400 });
   // The time zone picked in Settings → Profile wins; otherwise the browser's.
   const profileZone = await getProfileTimeZone(user.uid).catch(() => null);
   const timeZone = profileZone && isValidTimeZone(profileZone) ? profileZone : parsed.data.timeZone && isValidTimeZone(parsed.data.timeZone) ? parsed.data.timeZone : 'UTC';
   const sentAt = Date.now();
-  const userMessageId = newChatMessageId(user.uid, roleId);
-  const replyMessageId = newChatMessageId(user.uid, roleId);
+  // Each campaign has its own chats and plans, so a new campaign starts fresh.
+  let campaign: Awaited<ReturnType<typeof getActiveCampaign>>;
+  try {
+    campaign = await getActiveCampaign(user.uid);
+  } catch (error) {
+    console.error(`Loading the campaign for "${roleId}" failed:`, error);
+    return Response.json({ error: 'The agent could not reply right now. Please try again.' }, { status: 502 });
+  }
+  const campaignId = campaign?.id ?? null;
+  const userMessageId = newChatMessageId(user.uid, campaignId, roleId);
+  const replyMessageId = newChatMessageId(user.uid, campaignId, roleId);
 
   let past: Awaited<ReturnType<typeof listChatMessages>>['messages'];
-  let campaign: Awaited<ReturnType<typeof getActiveCampaign>>;
   let plans: Awaited<ReturnType<typeof listRecentPlans>>;
   try {
-    [{ messages: past }, campaign, plans] = await Promise.all([
-      listChatMessages(user.uid, roleId, { limit: MAX_CONTEXT_MESSAGES - 1 }),
-      getActiveCampaign(user.uid),
-      listRecentPlans(user.uid, CONTEXT_PLANS),
+    [{ messages: past }, plans] = await Promise.all([
+      listChatMessages(user.uid, campaignId, roleId, { limit: MAX_CONTEXT_MESSAGES - 1 }),
+      listRecentPlans(user.uid, CONTEXT_PLANS, campaignId),
     ]);
   } catch (error) {
     console.error(`Loading chat context for "${roleId}" failed:`, error);
@@ -75,10 +120,25 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
 
   // The agent's greeting opens every chat in the UI, so it opens the model's history too.
   const greeting = (roleId === MASTER_ID ? MASTER_ROLE : AGENT_ROLES.find((r) => r.id === roleId))?.greeting;
+  // Text files from earlier messages are resent while they fit a budget, newest first; older ones
+  // are named only, so one long chat can't grow every request without bound.
+  let docBudget = MAX_HISTORY_DOCUMENT_CHARS;
+  const pastDocs = new Map(
+    [...past].reverse().map((m) => {
+      if (!m.documents?.length) return [m.id, ''];
+      const size = m.documents.reduce((n, d) => n + d.text.length, 0);
+      if (size <= docBudget) {
+        docBudget -= size;
+        return [m.id, documentLines(m.documents)];
+      }
+      docBudget = 0;
+      return [m.id, `\n\n(Earlier the user attached ${m.documents.map((d) => `"${d.name}"`).join(', ')}; the contents are no longer available here. Ask them to attach it again if you need it.)`];
+    }),
+  );
   const history: ChatTurn[] = [
     ...(greeting ? [{ role: 'assistant' as const, content: greeting }] : []),
-    ...past.map((m) => ({ role: m.from === 'user' ? ('user' as const) : ('assistant' as const), content: m.text })),
-    { role: 'user', content: text },
+    ...past.map((m) => ({ role: m.from === 'user' ? ('user' as const) : ('assistant' as const), content: m.from === 'user' ? `${m.text}${attachmentLines(m.attachments)}${pastDocs.get(m.id) ?? ''}` : m.text })),
+    { role: 'user', content: `${text || '(no message)'}${attachmentLines(attachments)}${documentLines(documents)}` },
   ];
 
   let stream: ReadableStream<string>;
@@ -95,11 +155,12 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
     } else {
       // The specialist knows its recent assignments, so the user can ask about its work.
       const tasks = plans.flatMap((p) => p.tasks.filter((t) => t.agentType === roleId).map((t) => ({ title: t.title, status: t.status, goal: p.goal })));
-      stream = await streamAgentReply(roleId, history, { settings, campaignName, userName, tasks, brand }, request.signal);
+      stream = await streamAgentReply(roleId, history, { settings, campaignName, userName, tasks, brand }, request.signal, user.uid);
     }
     // Save the user's message once the agent has accepted it, so a failed send leaves no trace.
-    await saveChatMessage(user.uid, roleId, { id: userMessageId, from: 'user', text, at: sentAt });
+    await saveChatMessage(user.uid, campaignId, roleId, { id: userMessageId, from: 'user', text, at: sentAt, ...(attachments.length ? { attachments } : {}), ...(documents.length ? { documents } : {}) });
   } catch (error) {
+    if (error instanceof AiKeysMissingError) return Response.json({ error: error.message, needsKeys: true }, { status: 409 });
     console.error(`Agent "${roleId}" failed to start:`, error);
     return Response.json({ error: 'The agent could not reply right now. Please try again.' }, { status: 502 });
   }
@@ -112,7 +173,7 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
     const reply = await finished;
     if (!reply.trim()) return;
     try {
-      await saveChatMessage(user.uid, roleId, { id: replyMessageId, from: 'agent', text: reply, at: Math.max(Date.now(), sentAt + 1) });
+      await saveChatMessage(user.uid, campaignId, roleId, { id: replyMessageId, from: 'agent', text: reply, at: Math.max(Date.now(), sentAt + 1) });
     } catch (error) {
       console.error(`Saving reply from "${roleId}" failed:`, error);
     }

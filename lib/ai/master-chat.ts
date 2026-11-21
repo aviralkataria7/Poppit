@@ -7,7 +7,9 @@ import { BROWSING_MODES, REPEAT_UNITS, SPECIALIST_IDS, type PlanWithTasks } from
 import { getTask } from '@/lib/orchestration/store';
 import { addTaskInfo, answerQuestion, approvePlan, cancelPlan, rerunTask, startPlan, type ActionResult } from '@/lib/orchestration/service';
 import { getPostingAccounts } from '@/lib/integrations/store';
-import { AGENT_MODEL, getOpenAIClient } from './openai-client';
+import { initAgentsSdk } from './openai-client';
+import { masterModel } from './models';
+import { withUserAI } from '@/lib/integrations/ai-keys';
 import { buildMasterInstructions } from './agent-instructions';
 import type { ChatTurn } from './agents';
 
@@ -32,10 +34,16 @@ export type MasterRunContext = {
   brand?: Brand | null;
   /** Filled in by streamMasterReply: the user's connected accounts (publishing is the Scheduler Agent's job). */
   accounts?: { connected: boolean; accounts: { platform: string; label: string }[] };
+  /** How many actions (plans, answers, task changes) succeeded during this reply. */
+  actionsTaken?: number;
 };
 
 const ctxOf = (runContext: unknown) => (runContext as { context: MasterRunContext }).context;
-const report = (r: ActionResult) => (r.ok ? r.message : `Couldn't do that: ${r.error}`);
+/** A tool's result for the model; successful actions are counted (see claimsWithoutAction). */
+const report = (ctx: MasterRunContext, r: ActionResult) => {
+  if (r.ok) ctx.actionsTaken = (ctx.actionsTaken ?? 0) + 1;
+  return r.ok ? r.message : `Couldn't do that: ${r.error}`;
+};
 /** Plan ids the model may act on: plans it can see, or that it created during this reply. */
 const knownPlan = (ctx: MasterRunContext, planId: string) => ctx.createdPlans.includes(planId) || ctx.plans.some((p) => p.id === planId);
 
@@ -110,7 +118,7 @@ const createPlanTool = tool({
       drafts,
     });
     if (result.ok) ctx.createdPlans.push(result.planId);
-    return report(result);
+    return report(ctx, result);
   },
 });
 
@@ -123,7 +131,7 @@ const approvePlanTool = tool({
   execute: async ({ plan_id }, runContext) => {
     const ctx = ctxOf(runContext);
     if (!knownPlan(ctx, plan_id)) return 'Unknown plan id.';
-    return report(await approvePlan(ctx.uid, plan_id));
+    return report(ctx, await approvePlan(ctx.uid, plan_id));
   },
 });
 
@@ -134,7 +142,7 @@ const cancelPlanTool = tool({
   execute: async ({ plan_id }, runContext) => {
     const ctx = ctxOf(runContext);
     if (!knownPlan(ctx, plan_id)) return 'Unknown plan id.';
-    return report(await cancelPlan(ctx.uid, plan_id));
+    return report(ctx, await cancelPlan(ctx.uid, plan_id));
   },
 });
 
@@ -142,7 +150,7 @@ const answerTool = tool({
   name: 'answer_agent_question',
   description: "Pass the user's answer to a specialist that is waiting on a question (a task with status needs_input). The plan then continues.",
   parameters: z.object({ task_id: z.string(), answer: z.string().describe("The user's answer, in full.") }),
-  execute: async ({ task_id, answer }, runContext) => report(await answerQuestion(ctxOf(runContext).uid, task_id, answer)),
+  execute: async ({ task_id, answer }, runContext) => report(ctxOf(runContext), await answerQuestion(ctxOf(runContext).uid, task_id, answer)),
 });
 
 const addInfoTool = tool({
@@ -154,14 +162,14 @@ const addInfoTool = tool({
     info: z.string().describe("The user's information, complete and self-contained (the agent can't see this chat)."),
     browsing: z.enum(BROWSING_MODES).nullable().describe('Set only if the user changed whether the agent should use the web for this task; otherwise null.'),
   }),
-  execute: async ({ task_id, info, browsing }, runContext) => report(await addTaskInfo(ctxOf(runContext).uid, task_id, info, browsing)),
+  execute: async ({ task_id, info, browsing }, runContext) => report(ctxOf(runContext), await addTaskInfo(ctxOf(runContext).uid, task_id, info, browsing)),
 });
 
 const rerunTool = tool({
   name: 'rerun_task',
   description: "Redo a finished or failed task, with the user's feedback if they gave any. Finished tasks that built on it run again too.",
   parameters: z.object({ task_id: z.string(), feedback: z.string().nullable().describe("What to change, or null for a plain retry.") }),
-  execute: async ({ task_id, feedback }, runContext) => report(await rerunTask(ctxOf(runContext).uid, task_id, feedback)),
+  execute: async ({ task_id, feedback }, runContext) => report(ctxOf(runContext), await rerunTask(ctxOf(runContext).uid, task_id, feedback)),
 });
 
 const outputTool = tool({
@@ -179,12 +187,12 @@ let master: Agent<MasterRunContext> | null = null;
 
 function getMaster() {
   if (!master) {
-    getOpenAIClient();
+    initAgentsSdk();
     master = new Agent<MasterRunContext>({
       name: 'Master Agent',
       instructions: (rc) => buildMasterInstructions(rc.context),
       tools: [createPlanTool, approvePlanTool, cancelPlanTool, answerTool, addInfoTool, rerunTool, outputTool],
-      ...(AGENT_MODEL ? { model: AGENT_MODEL } : {}),
+      model: masterModel(),
     });
   }
   return master;
@@ -197,12 +205,42 @@ export async function streamMasterReply(history: ChatTurn[], context: MasterRunC
   // a Scheduler Agent task (which schedules the post and saves it to the Posts page).
   const posting = await getPostingAccounts(context.uid).catch(() => ({ connected: false, accounts: [] }));
   context.accounts = { connected: posting.connected, accounts: posting.accounts.map((a) => ({ platform: a.platform, label: a.label })) };
-  const result = await run(getMaster(), input, {
+  // The user's own AI keys answer (an error if they haven't connected them).
+  const result = await withUserAI(context.uid, () => run(getMaster(), input, {
     stream: true,
     context,
     signal,
     // Room for a couple of tool calls (e.g. answer a question, then read a result) plus the reply.
     maxTurns: 6,
-  });
-  return result.toTextStream() as unknown as ReadableStream<string>;
+  }));
+  return withActionCheck(result.toTextStream() as unknown as ReadableStream<string>, context);
+}
+
+/**
+ * Says the reply claims an action ("I've sent it to the Scheduler Agent", "I'm updating the task
+ * now") although no action ran during it. Narrow on purpose: past or present claims of acting, not
+ * offers ("I can…", "Want me to…").
+ */
+const ACTION_CLAIM =
+  /\b(?:I(?:'|’)ve|I have|I(?:'|’)m|I am|I(?:'|’)ll now|Done\W+I)\s+(?:now\s+|just\s+|also\s+)?(?:sent|sending|updated|updating|passed|passing|handed|handing|queued|queuing|queueing|scheduled|scheduling|started|starting|added|adding|asked|asking|told|telling|re-?run|rerunning|re-?ran|assigned|assigning|applied|applying)\b/i;
+
+export const claimsWithoutAction = (text: string, actionsTaken: number) => actionsTaken === 0 && ACTION_CLAIM.test(text);
+
+/** Passes the reply through and, if it claimed an action that never ran, adds a correction at the end. */
+function withActionCheck(source: ReadableStream<string>, context: MasterRunContext): ReadableStream<string> {
+  let text = '';
+  return source.pipeThrough(
+    new TransformStream<string, string>({
+      transform(chunk, controller) {
+        text += chunk;
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (claimsWithoutAction(text, context.actionsTaken ?? 0)) {
+          console.warn('Master Agent claimed an action without calling a tool.');
+          controller.enqueue('\n\n_Correction: nothing was actually sent to the team in this reply. Ask again and I’ll apply it._');
+        }
+      },
+    }),
+  );
 }

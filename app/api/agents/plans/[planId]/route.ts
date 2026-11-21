@@ -32,7 +32,7 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/plan
     const result = action === 'approve' ? await approvePlan(user.uid, planId) : await cancelPlan(user.uid, planId);
     if (!result.ok) return Response.json({ error: result.error }, { status: 409 });
 
-    await saveChatMessage(user.uid, MASTER_ID, {
+    await saveChatMessage(user.uid, plan.campaignId, MASTER_ID, {
       from: 'user',
       kind: 'note',
       planId,

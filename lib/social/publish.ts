@@ -1,4 +1,5 @@
 import 'server-only';
+import { originalVideo } from '@/lib/imagekit/transformations';
 import { isVideo, type Post, type PostTarget } from '@/lib/posts/types';
 import { GRAPH, appSecretProof } from './oauth';
 import { directToken, platformOfDirectId } from './store';
@@ -29,7 +30,8 @@ async function api<T>(res: Response, what: string): Promise<T> {
 }
 
 async function download(url: string): Promise<{ bytes: ArrayBuffer; type: string }> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  // The original file: ImageKit's re-encoding would use (and can run out of) its video allowance.
+  const res = await fetch(originalVideo(url), { signal: AbortSignal.timeout(120_000) });
   if (!res.ok) throw new Error(`Couldn’t download the video (${res.status}).`);
   return { bytes: await res.arrayBuffer(), type: res.headers.get('content-type') || 'video/mp4' };
 }
@@ -75,13 +77,13 @@ async function instagram(uid: string, post: Post): Promise<DirectResult> {
   const caption = text(post).slice(0, 2200);
   let containerId: string;
   if (post.media.length === 1 && isVideo(post.media[0])) {
-    containerId = await create({ media_type: 'REELS', video_url: post.media[0].url, caption });
+    containerId = await create({ media_type: 'REELS', video_url: originalVideo(post.media[0].url), caption });
   } else if (post.media.length === 1) {
     containerId = await create({ image_url: post.media[0].url, caption });
   } else {
     const children: string[] = [];
     for (const m of post.media.slice(0, 10)) {
-      const id = await create(isVideo(m) ? { media_type: 'VIDEO', video_url: m.url, is_carousel_item: 'true' } : { image_url: m.url, is_carousel_item: 'true' });
+      const id = await create(isVideo(m) ? { media_type: 'VIDEO', video_url: originalVideo(m.url), is_carousel_item: 'true' } : { image_url: m.url, is_carousel_item: 'true' });
       await waitReady(id);
       children.push(id);
     }

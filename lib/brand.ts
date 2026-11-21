@@ -15,12 +15,60 @@ export const BRAND_FIELDS = [
 ] as const;
 
 export type BrandKey = (typeof BRAND_FIELDS)[number]['key'];
-export type Brand = Partial<Record<BrandKey, string>>;
+
+/** The kind of social media account, picked from a list (the agents adapt style and research). */
+export const BRAND_CATEGORIES = [
+  'Art & Design',
+  'Automotive',
+  'Beauty & Personal Care',
+  'Business & B2B',
+  'Education',
+  'Entertainment',
+  'Fashion',
+  'Finance',
+  'Food & Drink',
+  'Gaming',
+  'Health & Fitness',
+  'Home & Decor',
+  'Lifestyle',
+  'Music',
+  'Non-profit',
+  'Parenting & Family',
+  'Pets',
+  'Photography',
+  'Real Estate',
+  'Sports',
+  'Technology',
+  'Travel',
+  'Other',
+] as const;
+export type BrandCategory = (typeof BRAND_CATEGORIES)[number];
+export const isBrandCategory = (v: unknown): v is BrandCategory => typeof v === 'string' && (BRAND_CATEGORIES as readonly string[]).includes(v);
+
+/**
+ * The profile: the text fields above, plus the category, the website, and the logo and colours
+ * (usually imported from the website). `colors` is a comma-separated list of hex colours.
+ */
+export type Brand = Partial<Record<BrandKey | 'category' | 'website' | 'logoUrl' | 'colors', string>>;
+
+/** "#5B2EFF, #F4F2F9" → ["#5B2EFF", "#F4F2F9"] (valid hex only). */
+export const brandColors = (brand: Brand | null | undefined): string[] =>
+  (brand?.colors ?? '')
+    .split(',')
+    .map((c) => c.trim().toUpperCase())
+    .filter((c) => /^#[0-9A-F]{6}$/.test(c))
+    .slice(0, 6);
 
 /** The brand as a block for agent instructions, or '' when nothing is filled in. */
 export function brandBlock(brand: Brand | null | undefined): string {
   if (!brand) return '';
-  const lines = BRAND_FIELDS.filter((f) => brand[f.key]?.trim()).map((f) => `- ${f.label}: ${brand[f.key]!.trim().replace(/\s+/g, ' ')}`);
+  const colors = brandColors(brand);
+  const lines = [
+    ...(brand.category ? [`- Category: ${brand.category}`] : []),
+    ...(brand.website ? [`- Website: ${brand.website}`] : []),
+    ...BRAND_FIELDS.filter((f) => brand[f.key]?.trim()).map((f) => `- ${f.label}: ${brand[f.key]!.trim().replace(/\s+/g, ' ')}`),
+    ...(colors.length ? [`- Brand colours: ${colors.join(', ')} (use them in image prompts and visual directions)`] : []),
+  ];
   if (!lines.length) return '';
   return `# The brand (from the user's brand profile; follow it unless the user says otherwise)
 ${lines.join('\n')}`;

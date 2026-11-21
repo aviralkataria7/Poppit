@@ -139,15 +139,34 @@ export function withTransformation(imageUrl: string, ops: ImageOp[]): string {
   return `${url.origin}${url.pathname}?${rest ? `${rest}&` : ''}tr=${chainOf(ops)}`;
 }
 
-/** A still frame of an ImageKit video, resized (ImageKit's `/ik-thumbnail.jpg`). Null for other hosts. */
-export function videoPoster(videoUrl: string, width: number): string | null {
+/**
+ * The video's original file, untouched (`tr=orig-true`). ImageKit otherwise re-encodes videos on
+ * delivery, which uses the plan's video processing allowance; when that runs out it answers 403
+ * ("Video transformations limit exceeded") and videos stop playing, rendering and publishing.
+ * Every video Poppit plays, downloads or hands to Instagram/YouTube goes through this.
+ * Non-ImageKit URLs are returned as is.
+ */
+export function originalVideo(videoUrl: string): string {
   try {
     const url = new URL(videoUrl);
-    if (!url.hostname.endsWith('imagekit.io')) return null;
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}/ik-thumbnail.jpg?tr=w-${Math.round(width)}`;
+    if (!url.hostname.endsWith('imagekit.io')) return videoUrl;
+    url.searchParams.delete('tr');
+    const rest = url.search.slice(1);
+    return `${url.origin}${url.pathname}?${rest ? `${rest}&` : ''}tr=orig-true`;
   } catch {
-    return null;
+    return videoUrl;
   }
+}
+
+/** For <video> previews: the original file, opening on a frame just after the start (shows a still). */
+export const videoPreviewSrc = (videoUrl: string) => `${originalVideo(videoUrl)}#t=0.1`;
+
+/**
+ * No ImageKit poster for videos any more: `/ik-thumbnail.jpg` is a video transformation too (it uses
+ * the same allowance). Callers fall back to a <video> showing the first frame (videoPreviewSrc).
+ */
+export function videoPoster(_videoUrl: string, _width: number): string | null {
+  return null;
 }
 
 /** A resized URL for thumbnails and previews (cheap: no AI). Non-ImageKit URLs are returned as is. */

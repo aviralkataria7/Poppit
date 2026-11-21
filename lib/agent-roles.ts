@@ -45,6 +45,12 @@ export const AGENT_ROLES: AgentRole[] = [
     suggestions: ['What are you working on?', 'Which metrics matter most for growth?', 'How do I calculate engagement rate?'],
   },
   {
+    id: 'video', name: 'Video Editor', emoji: '🎬', accent: '#9333EA', tint: '#F3E8FF',
+    tagline: 'Makes short launch videos for Reels and Shorts',
+    greeting: 'Hey! I turn your product and brand into a short, punchy video for Reels and Shorts. What should we show off?',
+    suggestions: ['Make a 20-second launch video', 'Turn our latest post into a Reel', 'What makes a video hook work?'],
+  },
+  {
     id: 'copywriter', name: 'Copywriter Agent', emoji: '✍️', accent: '#B45309', tint: '#FEF3DC',
     tagline: 'Writes hooks, captions and calls to action',
     greeting: 'Hi! I write words that stop the scroll. What do you need written?',
@@ -97,7 +103,7 @@ export const TBD_ROLE: AgentRole = {
 };
 
 /** The four specialists who sit at desks (Research, Creator, Scheduler, Analytics). */
-const DESK_TEAM = ['research', 'creator', 'scheduler', 'analytics'];
+const DESK_TEAM = ['research', 'creator', 'scheduler', 'analytics', 'video'];
 
 /** Desk 1 gets the first specialist, and so on; desks beyond the team are "TBD". */
 export function roleForDesk(index: number): AgentRole {

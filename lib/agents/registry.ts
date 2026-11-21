@@ -1,7 +1,7 @@
 import 'server-only';
 import { specialistModel, withModel } from '@/lib/ai/models';
 import { Agent, type Tool, type ToolToFinalOutputFunction } from '@openai/agents';
-import { getOpenAIClient } from '@/lib/ai/openai-client';
+import { initAgentsSdk } from '@/lib/ai/openai-client';
 import { buildTaskInstructions } from '@/lib/ai/agent-instructions';
 import { agentName } from '@/lib/ai/master-review';
 import { SPECIALIST_IDS, type SpecialistId } from '@/lib/orchestration/types';
@@ -11,8 +11,9 @@ import { editImageTool, generateImageTool } from './tools/image';
 import { browserTool } from './tools/browser';
 import { platformSearchTool, saveResearchTool } from './tools/research';
 import { contentIdeasTool, saveDraftTool, suggestHashtagsTool, writePostTool } from './tools/content';
-import { listSocialAccountsTool, schedulePostTool } from './tools/publishing';
+import { findMediaTool, listSocialAccountsTool, schedulePostTool, scheduleSeriesTool } from './tools/publishing';
 import { ANALYTICS_TOOLS } from './tools/analytics';
+import { createVideoTool, listCampaignMediaTool, studyInspirationTool } from './tools/video';
 import { REPORT_RESULT, askMasterTool, reportResultTool, requestUserActionTool, sendUpdateTool } from './tools/interaction';
 
 // Every specialist is a definition: its own instructions and extra tools on top of the shared ones.
@@ -30,6 +31,8 @@ export type AgentDefinition = {
   usesSandbox: boolean;
   /** How long a run may take before it wraps up with what it has (ms). */
   timeBudgetMs: number;
+  /** Time for a revision the Master Agent asked for (ms); default 2 minutes. */
+  revisionBudgetMs?: number;
   /** Extra instructions, added after the shared task instructions. */
   instructions?: string;
   /** Tools only this agent has. */
@@ -59,27 +62,36 @@ export const AGENT_DEFINITIONS: Record<SpecialistId, AgentDefinition> = {
     instructions: `# Creating content (you have 5 minutes)
 - Pick the right tool for each job:
   - ideas → content_ideas; posts, captions, threads, scripts → write_post (one call per platform and piece); hashtags → suggest_hashtags.
-  - images → generate_image (Gemini): when the task or the user asks for an image, make it right away; only ask a question if something essential is missing. One image per distinct visual, described in detail, in the platform's format; keep text out of generated images.
+  - images → generate_image: make it right away; only ask a question if something essential is missing. One image per distinct visual, described in detail, in the platform's format; keep text out of generated images.
+- Every Instagram post you write gets its image: call generate_image for it, even when the task only says "visual concept" or doesn't mention images (Instagram can't post without one). Variations of the same post (e.g. a short and a long caption) can share one image. Skip the image only when the user asked for text only, or for YouTube (it needs a video, which you can't make: describe it instead). If generate_image fails, still deliver the text and say plainly that the image couldn't be made and why.
   - polish → edit_image (ImageKit AI): background removal or replacement, resize or extend for each platform, upscale, retouch, short text overlay.
-- Save every finished piece with save_draft (with its hashtags and image URLs), then call report_result with the content and every image as artifacts.
+- Save every finished piece with save_draft, with its hashtags and its image URLs (so the draft shows the image on the Posts page), then call report_result with the content and every image as artifacts.
 - Browse only when the content depends on something current (a trend, a sound, the brand's latest posts); otherwise use what you know and teammates' work.
 - Build on teammates' research and drafts when they are provided. Keep it about social media.`,
   },
   scheduler: {
     id: 'scheduler',
     usesSandbox: false,
-    timeBudgetMs: 3 * 60_000,
-    tools: [listSocialAccountsTool, schedulePostTool],
-    instructions: `# Scheduling and publishing (you have 3 minutes)
+    // Long enough to queue a whole series (each post's media is checked and stored as it's scheduled).
+    timeBudgetMs: 15 * 60_000,
+    tools: [listSocialAccountsTool, findMediaTool, schedulePostTool, scheduleSeriesTool],
+    instructions: `# Scheduling and publishing (you have 15 minutes)
 - When the task is to schedule or publish posts:
   1. Call list_social_accounts (it also gives the time now in the user's time zone).
-  2. Call schedule_post once per post, with the teammate's draft_id when there is one (its images come with it), the right account for each platform, and publish_at. "Now", "asap" or "publish it" means publish_at null (it goes out in a couple of minutes).
-  3. Call report_result listing what was scheduled: platform, account, local date and time, and the post.
+  2. When the task names the user's files (e.g. "A01_clip.mp4") or says to post their videos or images, call find_media (a short query, or null to list everything) to get each file's URL. Look files up yourself; never ask the user for links to files in their Media library. Google Drive links the user gives work as media too.
+  3. Schedule:
+     - Several posts spaced out in time (e.g. "one every hour"): ONE schedule_series call with every post in order, start_at and gap_minutes. Don't split it into many schedule_post calls.
+     - A single post: schedule_post, with the teammate's draft_id when there is one (its images come with it).
+     "Now", "asap" or "start immediately" means start_at / publish_at null (a couple of minutes from now).
+  4. Call report_result: how many were scheduled, then each one (local date and time, title), then anything skipped and why (missing files by name, already scheduled).
+- Split every post into its fields: title = the title only; caption = the body only (no title line, no hashtags); hashtags = the hashtags only. Never leave the title empty when the user gave one.
+- Do as much as you can: schedule every post whose media exists, and list the missing ones. Never hold back the whole queue because some files are missing.
+- The latest information from the user (notes, answers, revision feedback) overrides the original task instructions, e.g. "skip the first one, it's already scheduled". schedule_series already skips media that is scheduled or published in this campaign.
 - Each scheduled post is saved to the Posts page and published at its time on the user's connected account; the user can edit or reschedule it there.
 - No time given: pick a good time for the platform and audience within the next few days, during the user's daytime, and say why in one line. Space several posts out.
 - Platform rules: YouTube needs exactly one video (no images); Instagram images (up to 10) or one video. Skip a platform the post doesn't fit and say why.
-- If no account is connected for a platform, still call schedule_post (account_id null): the post is saved as a draft with its time on the Posts page. Report that it is saved but not scheduled, and that the user must connect the account in Settings → Integrations. If schedule_post fails, don't retry blindly and don't ask the user: report the error.
-- Never say something is scheduled unless schedule_post confirmed it.
+- If no account is connected for a platform, still schedule (account_id null): the posts are saved as drafts with their times on the Posts page. Report that they are saved but not scheduled, and that the user must connect the account in Settings → Integrations. If scheduling fails, don't retry blindly and don't ask the user: report the error.
+- Never say something is scheduled unless the tool confirmed it, and report exactly what the tools returned.
 - When the task is only a posting plan or calendar (not scheduling), plan it without scheduling anything.`,
   },
   analytics: {
@@ -92,7 +104,31 @@ export const AGENT_DEFINITIONS: Record<SpecialistId, AgentDefinition> = {
 - Only state numbers the tools returned. Never estimate, round up or invent a metric. When a metric is "not reported" or analytics are pending, say so plainly (numbers sync every few hours, so very recent posts may have none yet).
 - Explain what the numbers mean: what performed best and likely why (format, topic, timing, platform), what didn't, and 2–3 concrete next steps.
 - If no account is connected or there's no published data in the range, report that instead of analyzing; don't ask the user.
+- Posts marked DELETED were removed on the platform: their last numbers still count for the period, but never recommend acting on them as live posts; mention it when they affect the picture.
 - Call report_result with the headline finding first, the numbers behind it (with the date range and scope), then the recommendations.`,
+  },
+  video: {
+    id: 'video',
+    usesSandbox: false,
+    timeBudgetMs: 9 * 60_000,
+    // A revision means a new render (about a minute), maybe a new image too.
+    revisionBudgetMs: 5 * 60_000,
+    tools: [listCampaignMediaTool, studyInspirationTool, generateImageTool, createVideoTool],
+    instructions: `# Making a video (you have 9 minutes; rendering takes about a minute)
+Your job is a short launch video (15–25 s) the user can post as an Instagram Reel or YouTube Short. You write the storyboard; create_video renders it with Poppit's templates and saves it as a draft.
+
+1. Material: read the brand profile and the task. Files the user attached are listed in your instructions with their URLs: use them (images in image scenes, videos in clip scenes, audio as music_url). If the user shared a reel or Short link as inspiration ("make one like this"), call study_inspiration first and follow its style recipe: the technique only, never its words, footage, brand or music. Call list_campaign_media for more real images and videos (product shots, screenshots, generated visuals, uploaded clips). If there's no image of the product, make one or two with generate_image (format "story" for vertical), then use their URLs.
+2. Storyboard: hook → reveal → 2–3 sharp highlights → punchline/outro. Scene types: hook (big opening line), image (the product), clip (a piece of the user's video, with an optional headline over it), features (2–3 cards, "Title: short line"), stat (a number that counts up), outro (headline + call to action; the logo is added automatically).
+3. call create_video with the storyboard, a caption and hashtags. Default format vertical; pick the tone from the brand's voice; pick music that fits (or none if asked).
+
+Creative rules (they make or break the video):
+- The first scene is the hook: one bold line, readable in a second. It decides whether people keep watching.
+- Specific, never generic: use the brand's own product, claims and words. Banned: "streamline your workflow", "take it to the next level", "revolutionize", "unlock".
+- Readable: max ~6 words per headline in vertical; a short label needs ~1 s on screen, a sentence ~0.3 s per word. Durations add up to 15–25 s.
+- Show the real thing: at least one image scene with the actual product or brand visual, no abstract filler.
+- Only real claims: numbers in stat scenes must come from the brand profile, the task or the research. If there's no real number, don't use a stat scene.
+- Never put secrets, emails, customer names or private data on screen.
+- If create_video reports problems, fix exactly those and call it again (at most twice). Then call report_result with the video URL, what it shows, its length and format, and the caption.`,
   },
 };
 
@@ -118,7 +154,7 @@ const registry = new Map<SpecialistId, Agent<AgentTaskContext>>();
 export function getTaskAgent(id: SpecialistId): Agent<AgentTaskContext> {
   let agent = registry.get(id);
   if (!agent) {
-    getOpenAIClient(); // registers the shared client before the first run
+    initAgentsSdk();
     const def = definitionOf(id);
     agent = new Agent<AgentTaskContext>({
       name: agentName(id),

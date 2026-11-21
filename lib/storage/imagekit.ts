@@ -70,3 +70,37 @@ export async function uploadFile(input: {
   if (!res.url) throw new Error('ImageKit returned no URL for the upload.');
   return { url: res.url, fileId: res.fileId ?? null, name: res.name ?? name, size: res.size ?? null, width: res.width ?? null, height: res.height ?? null };
 }
+
+/** The ImageKit file id of a stored file, found from its URL (null if there's no such file). */
+export async function findStoredFileId(url: string): Promise<string | null> {
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return null;
+  }
+  // "/<imagekit id>/poppit/uid/campaign/videos/name.mp4" → folder "/poppit/uid/campaign/videos", name "name.mp4"
+  const filePath = path.replace(/^\/[^/]+(?=\/poppit\/)/, '');
+  const slash = filePath.lastIndexOf('/');
+  const folder = filePath.slice(0, slash) || '/';
+  const name = filePath.slice(slash + 1);
+  if (!name || !filePath.startsWith('/poppit/')) return null;
+  const found = (await getClient().assets.list({ path: folder, searchQuery: `name = "${name.replace(/"/g, '')}"`, limit: 5 })) as unknown as { fileId?: string; filePath?: string; type?: string }[];
+  return found.find((f) => f.type !== 'folder' && f.filePath === filePath)?.fileId ?? null;
+}
+
+/**
+ * Deletes a stored file from ImageKit, by its id or (when the id wasn't kept) by finding it from its
+ * URL. Returns whether a file was deleted; a file that's already gone counts as not deleted.
+ */
+export async function deleteStoredFile(input: { url: string; fileId?: string | null }): Promise<boolean> {
+  const fileId = input.fileId ?? (await findStoredFileId(input.url));
+  if (!fileId) return false;
+  try {
+    await getClient().files.delete(fileId);
+    return true;
+  } catch (error) {
+    if ((error as { status?: number })?.status === 404) return false;
+    throw error;
+  }
+}

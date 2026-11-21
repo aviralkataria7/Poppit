@@ -4,6 +4,7 @@ import { getAdminDb } from '@/lib/firebase-admin';
 import { killComputer } from '@/lib/sandbox/computer';
 import { cancelPlan } from '@/lib/orchestration/service';
 import { ACTIVE_PLAN_STATUSES } from '@/lib/orchestration/types';
+import { campaignChatsRef } from '@/lib/agent-chats';
 
 // Settings → Campaigns: changing and deleting campaigns.
 
@@ -29,8 +30,8 @@ async function deleteRefs(refs: DocumentReference[]) {
 /**
  * Deletes a campaign and everything that belongs to it: its running plans are cancelled, scheduled
  * posts stop (their jobs find nothing to publish), its browser and profile are removed, and its posts, plans, tasks
- * (with their runs and events), drafts, research, artifacts, analytics records and files are
- * deleted. Chats with the agents are the user's, not the campaign's, and stay.
+ * (with their runs and events), drafts, research, artifacts, analytics records, files and its chats
+ * with the agents are deleted.
  */
 export async function deleteCampaignData(uid: string, campaignId: string): Promise<void> {
   const db = getAdminDb();
@@ -46,6 +47,9 @@ export async function deleteCampaignData(uid: string, campaignId: string): Promi
   const posts = await db.collection('posts').where('campaignId', '==', campaignId).get();
   await deleteRefs(posts.docs.filter((p) => p.get('ownerId') === uid).map((p) => p.ref));
 
+  // The campaign's chats with its agents.
+  await db.recursiveDelete(campaignChatsRef(uid, campaignId)).catch((e) => console.error(`Deleting chats of campaign ${campaignId} failed:`, e));
+
   const tasks = await user.collection('tasks').where('campaignId', '==', campaignId).get();
   const taskIds = tasks.docs.map((t) => t.id);
   const related: DocumentReference[] = [];
@@ -56,7 +60,7 @@ export async function deleteCampaignData(uid: string, campaignId: string): Promi
     }
   }
   const byCampaign: DocumentReference[] = [];
-  for (const col of ['drafts', 'research', 'artifacts', 'analyticsPosts']) {
+  for (const col of ['drafts', 'research', 'artifacts', 'analyticsPosts', 'videoProjects', 'driveFiles']) {
     const snap = await user.collection(col).where('campaignId', '==', campaignId).get();
     byCampaign.push(...snap.docs.map((d) => d.ref));
   }

@@ -52,6 +52,7 @@ function toRecord(doc: FirebaseFirestore.QueryDocumentSnapshot): AnalyticsPost {
     campaignId: d.campaignId ?? null,
     aiMade: d.aiMade === true,
     syncedAt: ms(d.syncedAt) ?? 0,
+    removedAt: ms(d.removedAt),
   };
 }
 
@@ -127,6 +128,8 @@ export async function syncAnalytics(uid: string, opts: { days?: number; force?: 
     const [source, posts, existing] = await Promise.all([fetchPublishedPosts(uid, since), loadPoppitPosts(uid), listAnalyticsPosts(uid, { since: since - 86_400_000 })]);
     if (!source.connected) return { ok: false, error: 'Connect YouTube or Instagram in Settings → Integrations to see analytics.' };
     const history = new Map(existing.map((r) => [r.id, r.history]));
+    const known = new Map(existing.map((r) => [r.id, r]));
+    const seen = new Set<string>();
 
     let batch = db().batch();
     let pending = 0;
@@ -140,7 +143,10 @@ export async function syncAnalytics(uid: string, opts: { days?: number; force?: 
 
     for (const item of source.posts) {
       const id = docId('published', item.platform, item.externalId);
+      seen.add(id);
       const match = matchPoppit(item, posts);
+      // The Poppit post may have been deleted since: keep the campaign it was already linked to.
+      const prev = known.get(id);
       // One snapshot per sync, at most one an hour.
       const past = history.get(id) ?? [];
       const point = { at: now, views: viewsOf(item.metrics), engagement: engagementOf(item.metrics) };
@@ -159,11 +165,22 @@ export async function syncAnalytics(uid: string, opts: { days?: number; force?: 
         metrics: item.metrics,
         metricsAt: Timestamp.fromMillis(now),
         history: nextHistory.slice(-30),
-        poppitPostId: match?.id ?? null,
-        campaignId: match?.campaignId ?? null,
-        aiMade: match?.source === 'ai',
+        poppitPostId: match?.id ?? prev?.poppitPostId ?? null,
+        campaignId: match?.campaignId ?? prev?.campaignId ?? null,
+        aiMade: match ? match.source === 'ai' : (prev?.aiMade ?? false),
         syncedAt: Timestamp.fromMillis(now),
+        // It's on the platform, so not deleted (a post can come back, e.g. un-archived).
+        removedAt: null,
       });
+      await commitIfFull();
+    }
+
+    // Deleted on the platform: a post we had that a COMPLETE list no longer has. Its last numbers
+    // stay (they were real); it's marked so the page and the Analytics Agent can say so.
+    for (const r of existing) {
+      if (r.state !== 'published' || r.removedAt || seen.has(r.id) || r.postTime < since) continue;
+      if (!source.complete.includes(r.platform as (typeof source.complete)[number])) continue;
+      batch.update(recordsRef(uid).doc(r.id), { removedAt: Timestamp.fromMillis(now) });
       await commitIfFull();
     }
 

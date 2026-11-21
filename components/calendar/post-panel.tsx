@@ -224,8 +224,14 @@ export function PostPanel({
         <ConfirmDialog
           open={confirmDelete}
           onOpenChange={setConfirmDelete}
-          title="Delete this post?"
-          description={post.status === 'scheduled' ? `“${post.title || 'This post'}” is removed and won’t be published. This can’t be undone.` : `“${post.title || 'This post'}” is removed for good. This can’t be undone.`}
+          title={post.status === 'published' ? 'Remove this post from Poppit?' : 'Delete this post?'}
+          description={
+            post.status === 'published'
+              ? `“${post.title || 'This post'}” is removed from Poppit only. It stays live on Instagram / YouTube (delete it there if you want it gone), and its numbers stay in Analytics.`
+              : post.status === 'scheduled'
+                ? `“${post.title || 'This post'}” is removed and won’t be published. This can’t be undone.`
+                : `“${post.title || 'This post'}” is removed for good. This can’t be undone.`
+          }
           confirmLabel="Delete"
           onConfirm={remove}
         />

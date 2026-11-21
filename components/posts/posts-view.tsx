@@ -3,7 +3,7 @@
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, CalendarClock, CheckCircle2, ExternalLink, FilePen, ImageOff, Loader2, Pencil, Sparkles, Trash2 } from 'lucide-react';
+import { AlertCircle, CalendarClock, CheckCircle2, Clapperboard, ExternalLink, FilePen, ImageOff, Loader2, Pencil, Sparkles, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { zonedTimeToUtc } from '@/lib/orchestration/repeat';
 import { isEditable, type Delivery, type Post, type PostMedia, type PostStatus } from '@/lib/posts/types';
@@ -48,7 +48,7 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
   const [filter, setFilter] = useState<Filter>('all');
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [asking, setAsking] = useState<{ id: string; kind: 'post' | 'draft'; title: string } | null>(null);
+  const [asking, setAsking] = useState<{ id: string; kind: 'post' | 'draft'; title: string; published?: boolean } | null>(null);
 
   // While a post is publishing, keep its delivery status fresh.
   const publishing = posts.some((p) => p.status === 'publishing');
@@ -88,11 +88,13 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={(open) => !open && setAsking(null)}
-        title={asking?.kind === 'draft' ? 'Delete this AI draft?' : 'Delete this post?'}
+        title={asking?.kind === 'draft' ? 'Delete this AI draft?' : asking?.published ? 'Remove this post from Poppit?' : 'Delete this post?'}
         description={
           asking?.kind === 'draft'
             ? `“${asking.title || 'This draft'}” is removed from your posts, and the AI team won’t reuse it. This can’t be undone.`
-            : `“${asking?.title || 'This post'}” is removed for good. If it was scheduled, it won’t be published. This can’t be undone.`
+            : asking?.published
+              ? `“${asking.title || 'This post'}” is removed from Poppit only. It stays live on Instagram / YouTube (delete it there if you want it gone), and its numbers stay in Analytics.`
+              : `“${asking?.title || 'This post'}” is removed for good. If it was scheduled, it won’t be published. This can’t be undone.`
         }
         confirmLabel="Delete"
         onConfirm={() => asking && remove(asking.id, asking.kind)}
@@ -134,7 +136,7 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {shownPosts.map((post) => (
-            <PostCard key={post.id} post={post} deleting={deleting === post.id} onDelete={() => setAsking({ id: post.id, kind: 'post', title: post.title })} />
+            <PostCard key={post.id} post={post} deleting={deleting === post.id} onDelete={() => setAsking({ id: post.id, kind: 'post', title: post.title, published: post.status === 'published' })} />
           ))}
           {shownDrafts.map((draft) => (
             <DraftCard key={draft.id} draft={draft} deleting={deleting === draft.id} onDelete={() => setAsking({ id: draft.id, kind: 'draft', title: draft.title })} />
@@ -281,7 +283,7 @@ function Deliveries({ deliveries }: { deliveries: Delivery[] }) {
 function DraftCard({ draft, deleting, onDelete }: { draft: AiDraft; deleting: boolean; onDelete: () => void }) {
   return (
     <article className={cn(card, 'flex flex-col p-3 ring-1 ring-[#FF5C5C]/20')} style={{ '--accent': '#FF5C5C' } as CSSProperties}>
-      <Cover media={draft.imageUrls[0] ? { url: draft.imageUrls[0] } : null} alt={draft.title} />
+      <Cover media={draft.imageUrls[0] ? { url: draft.imageUrls[0], kind: /\.(mp4|mov|webm|m4v)(\?|$)/i.test(draft.imageUrls[0]) ? 'video' : 'image' } : null} alt={draft.title} />
       <div className="flex flex-1 flex-col px-2 pb-1 pt-3">
         <div className="flex items-center gap-2">
           <PlatformBadges platforms={[draft.platform]} />
@@ -299,6 +301,16 @@ function DraftCard({ draft, deleting, onDelete }: { draft: AiDraft; deleting: bo
           >
             <CalendarClock className="size-4" /> Edit &amp; schedule
           </Link>
+          {draft.videoProjectId && (
+            <Link
+              href={`/dashboard/videos/${encodeURIComponent(draft.videoProjectId)}`}
+              aria-label="Open in Video Studio"
+              title="Open in Video Studio"
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#F3E8FF] text-[#9333EA] transition hover:brightness-95"
+            >
+              <Clapperboard className="size-4" />
+            </Link>
+          )}
           <button
             type="button"
             onClick={onDelete}

@@ -21,7 +21,7 @@ import type { AgentTaskContext } from '../context';
 
 /** Posts a preview of a new image in the Master Agent chat. Never fails the tool. */
 async function announceImage(ctx: AgentTaskContext, image: { url: string; name: string }, verb: string) {
-  await saveChatMessage(ctx.uid, MASTER_ID, {
+  await saveChatMessage(ctx.uid, ctx.campaignId, MASTER_ID, {
     from: 'agent',
     kind: 'artifact',
     planId: ctx.planId,

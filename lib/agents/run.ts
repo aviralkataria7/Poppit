@@ -1,5 +1,6 @@
 import 'server-only';
 import { specialistModel, withModel } from '@/lib/ai/models';
+import { withUserAI } from '@/lib/integrations/ai-keys';
 import { Agent, RunState, run, type AgentInputItem, type RunErrorHandlers, type RunResult } from '@openai/agents';
 
 import { clip, agentName } from '@/lib/ai/master-review';
@@ -229,8 +230,9 @@ function parseReport(text: string): { summary: string; details: string } | null 
 /** Starts a run of the task's agent. */
 export async function runAgentTask(ctx: AgentTaskContext): Promise<AgentRunOutcome> {
   const agent = getTaskAgent(ctx.agentType);
-  return runUntilDeadline(ctx, () =>
-    run(agent, buildTaskPrompt(ctx), { context: ctx, maxTurns: maxTurnsFor(ctx.agentType), errorHandlers, signal: hardStop(ctx) }),
+  // The user's own AI keys power the whole run.
+  return withUserAI(ctx.uid, () =>
+    runUntilDeadline(ctx, () => run(agent, buildTaskPrompt(ctx), { context: ctx, maxTurns: maxTurnsFor(ctx.agentType), errorHandlers, signal: hardStop(ctx) })),
   );
 }
 
@@ -243,5 +245,5 @@ export async function resumeAgentTask(agentType: SpecialistId, serialized: strin
   if (ctx.pausedAt) ctx.deadlineAt = Date.now() + Math.max(ctx.deadlineAt - ctx.pausedAt, MIN_RESUME_MS);
   ctx.pausedAt = null;
   for (const item of state.getInterruptions()) state.approve(item);
-  return runUntilDeadline(ctx, () => run(agent, state, { maxTurns: maxTurnsFor(agentType), errorHandlers, signal: hardStop(ctx) }));
+  return withUserAI(ctx.uid, () => runUntilDeadline(ctx, () => run(agent, state, { maxTurns: maxTurnsFor(agentType), errorHandlers, signal: hardStop(ctx) })));
 }

@@ -3,7 +3,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { Switch } from '@base-ui/react/switch';
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ClipboardList, History, Loader2, MessageCircle, MessagesSquare, Monitor, RotateCw, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ClipboardList, ExternalLink, FileText, Film, History, Loader2, MessageCircle, MessagesSquare, Monitor, Music, Paperclip, RotateCw, SlidersHorizontal, X } from 'lucide-react';
+import { DriveButton, DriveIcon } from '@/components/drive/drive-button';
+import { videoPreviewSrc } from '@/lib/imagekit/transformations';
+import { driveThumb, isDriveUrl } from '@/lib/drive/links';
+import { uploadVideo } from '@/components/media/upload-video';
+import type { MessageAttachment } from '@/lib/agent-chats';
+import { MAX_DOCUMENTS_CHARS, MAX_DOCUMENT_CHARS, isTextFile, type MessageDocument } from '@/lib/chat-documents';
 import { cn } from '@/lib/utils';
 import type { WorkspaceAgent } from '@/lib/agent-roles';
 import type { AgentSettings } from '@/lib/agent-settings';
@@ -104,7 +110,8 @@ export function AgentPanel({
   const tabs: { value: TabValue; label: string; Icon: typeof MessageCircle }[] = [
     { value: 'chat', label: 'Chat', Icon: MessageCircle },
     isMaster ? { value: 'tasks', label: 'Tasks', Icon: ClipboardList } : { value: 'history', label: 'History', Icon: History },
-    { value: 'computer', label: 'Computer', Icon: Monitor },
+    // Hidden while the agents' Chrome is a visible window on this machine: you watch it there.
+    ...(computer.sandbox?.liveView === false ? [] : [{ value: 'computer' as const, label: 'Computer', Icon: Monitor }]),
     { value: 'settings', label: 'Settings', Icon: SlidersHorizontal },
   ];
 
@@ -366,13 +373,66 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-check whenever the list or paging state changes
   }, [firstId, ready, hasMore, olderStatus]);
 
+  // Files attached to the next message (uploaded as soon as they're picked; text files are read
+  // in the browser and sent with the message instead).
+  const [files, setFiles] = useState<{ key: string; name: string; type: MessageAttachment['type'] | 'text'; status: 'uploading' | 'ready' | 'error'; url?: string; text?: string; error?: string }[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploading = files.some((f) => f.status === 'uploading');
+  const ready_ = files.filter((f): f is typeof f & { type: MessageAttachment['type']; url: string } => f.status === 'ready' && f.type !== 'text' && !!f.url);
+  const readyDocs = files.filter((f): f is typeof f & { text: string } => f.status === 'ready' && f.type === 'text' && typeof f.text === 'string');
+
+  const attach = async (picked: FileList | null) => {
+    // Characters already taken by text files on this message, so the total stays within the limit.
+    let docChars = files.reduce((n, f) => n + (f.type === 'text' && f.status === 'ready' ? (f.text?.length ?? 0) : 0), 0);
+    for (const file of Array.from(picked ?? []).slice(0, 6 - files.length)) {
+      const key = newId();
+      const type = isTextFile(file) ? 'text' : file.type.startsWith('video/') ? 'video' : file.type.startsWith('audio/') ? 'audio' : 'image';
+      setFiles((prev) => [...prev, { key, name: file.name, type, status: 'uploading' }]);
+      try {
+        if (type === 'text') {
+          // Check the size before reading, so a huge file isn't loaded just to be refused.
+          if (file.size > MAX_DOCUMENT_CHARS * 4) throw new Error(`Text files can be up to ${MAX_DOCUMENT_CHARS.toLocaleString()} characters.`);
+          const text = (await file.text()).replace(/\r\n?/g, '\n');
+          if (text.includes('\u0000')) throw new Error('That file isn’t plain text.');
+          if (!text.trim()) throw new Error('That text file is empty.');
+          if (text.length > MAX_DOCUMENT_CHARS) throw new Error(`Text files can be up to ${MAX_DOCUMENT_CHARS.toLocaleString()} characters.`);
+          if (docChars + text.length > MAX_DOCUMENTS_CHARS) throw new Error(`Text files on one message can add up to ${MAX_DOCUMENTS_CHARS.toLocaleString()} characters.`);
+          docChars += text.length;
+          setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, status: 'ready', text } : f)));
+          continue;
+        }
+        let url: string;
+        let name = file.name;
+        if (type === 'video') {
+          const media = await uploadVideo(file);
+          url = media.url;
+          name = media.name;
+        } else {
+          const form = new FormData();
+          form.append('file', file);
+          const res = await fetch('/api/chat/upload', { method: 'POST', body: form });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.attachment?.url) throw new Error(typeof data?.error === 'string' ? data.error : 'The upload failed.');
+          url = data.attachment.url;
+          name = data.attachment.name;
+        }
+        setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, status: 'ready', url, name } : f)));
+      } catch (e) {
+        setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, status: 'error', error: e instanceof Error ? e.message : 'The upload failed.' } : f)));
+      }
+    }
+  };
+
   const send = async (text: string) => {
     const body = text.trim();
-    if (!body || busy || !ready) return;
+    const attachments: MessageAttachment[] = ready_.map((f) => ({ type: f.type, url: f.url, name: f.name }));
+    const documents: MessageDocument[] = readyDocs.map((f) => ({ name: f.name, text: f.text }));
+    if ((!body && !attachments.length && !documents.length) || busy || !ready || uploading) return;
 
-    const userMessage: ChatMessage = { id: newId(), from: 'user', text: body, at: Date.now() };
+    const userMessage: ChatMessage = { id: newId(), from: 'user', text: body, at: Date.now(), ...(attachments.length ? { attachments } : {}), ...(documents.length ? { documents } : {}) };
     onMessages((prev) => [...prev, userMessage]);
     setDraft('');
+    setFiles([]);
     setPhase('waiting');
 
     const controller = new AbortController();
@@ -386,7 +446,7 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         // The time zone lets the Master Agent schedule tasks in the user's local time.
-        body: JSON.stringify({ text: body, settings, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        body: JSON.stringify({ text: body, ...(attachments.length ? { attachments } : {}), ...(documents.length ? { documents } : {}), settings, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
@@ -454,7 +514,7 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
               <Bubble agent={agent} from="agent" text={role.greeting} />
             )}
             {messages.map((m) => (
-              <Bubble key={m.id} agent={agent} from={m.from} text={m.text} at={m.at} error={m.error} kind={m.kind} attachments={m.attachments} />
+              <Bubble key={m.id} agent={agent} from={m.from} text={m.text} at={m.at} error={m.error} kind={m.kind} attachments={m.attachments} documents={m.documents} />
             ))}
             {phase === 'waiting' && <TypingBubble agent={agent} />}
 
@@ -476,13 +536,62 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
         )}
       </div>
 
+      {files.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5 border-t border-[#20212A]/[0.06] bg-white px-2.5 pt-2.5" aria-label="Attached files">
+          {files.map((f) => (
+            <li
+              key={f.key}
+              title={f.error ?? f.name}
+              className={cn('inline-flex max-w-[220px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs ring-1', f.status === 'error' ? 'bg-[#FFF4F4] text-[#B42318] ring-[#B42318]/20' : 'bg-[#F7F6FA] text-[#20212A]/75 ring-[#20212A]/[0.06]')}
+            >
+              {f.status === 'uploading' ? <Loader2 className="size-3.5 shrink-0 animate-spin" /> : f.type === 'text' ? <FileText className="size-3.5 shrink-0" /> : f.type === 'video' ? <Film className="size-3.5 shrink-0" /> : f.type === 'audio' ? <Music className="size-3.5 shrink-0" /> : <Paperclip className="size-3.5 shrink-0" />}
+              <span className="truncate">{f.status === 'error' ? f.error : f.name}</span>
+              <button type="button" onClick={() => setFiles((prev) => prev.filter((x) => x.key !== f.key))} aria-label={`Remove ${f.name}`} className="shrink-0 rounded p-0.5 hover:bg-black/5">
+                <X className="size-3" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <form
-        className="flex items-end gap-2 border-t border-[#20212A]/[0.06] bg-white p-2.5"
+        className={cn('flex items-end gap-2 bg-white p-2.5', files.length === 0 && 'border-t border-[#20212A]/[0.06]')}
         onSubmit={(e) => {
           e.preventDefault();
           send(draft);
         }}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/aac,audio/ogg,text/plain,.txt"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden
+          onChange={(e) => {
+            void attach(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={busy || !ready || files.length >= 6}
+          aria-label="Attach images, videos, audio or text files"
+          title="Attach images, videos, audio or text files"
+          className="flex size-10 shrink-0 items-center justify-center rounded-2xl text-[#20212A]/50 transition hover:bg-[#F4F2F9] hover:text-[#20212A] disabled:opacity-40"
+        >
+          <Paperclip className="size-4" />
+        </button>
+        <DriveButton
+          kinds={['video', 'image', 'audio']}
+          multiple
+          iconOnly
+          label="Add from Google Drive"
+          disabled={busy || !ready || files.length >= 6}
+          onAdded={(f) => setFiles((prev) => (prev.length >= 6 ? prev : [...prev, { key: `drive-${f.id}-${Date.now()}`, name: f.name, type: f.kind, status: 'ready', url: f.url }]))}
+          className="size-10 shrink-0 rounded-2xl transition hover:bg-[#F4F2F9]"
+        />
         <textarea
           ref={inputRef}
           value={draft}
@@ -500,7 +609,7 @@ function ChatTab({ agent, chat, onLoad, onLoadOlder, onMessages, settings, onRep
         />
         <button
           type="submit"
-          disabled={!draft.trim() || busy || !ready}
+          disabled={(!draft.trim() && !ready_.length) || busy || !ready || uploading}
           aria-label="Send message"
           className="flex size-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-[0_8px_16px_-8px_var(--accent)] transition hover:brightness-110 active:scale-95 disabled:opacity-40 disabled:shadow-none"
           style={{ backgroundColor: role.accent }}
@@ -572,6 +681,7 @@ function Bubble({
   error,
   kind,
   attachments,
+  documents,
 }: {
   agent: WorkspaceAgent;
   from: 'agent' | 'user';
@@ -580,7 +690,9 @@ function Bubble({
   error?: boolean;
   kind?: ChatMessage['kind'];
   attachments?: ChatMessage['attachments'];
+  documents?: ChatMessage['documents'];
 }) {
+  const hasFiles = !!attachments?.length || !!documents?.length;
   const mine = from === 'user';
   // Notes record something the user did elsewhere (e.g. approved a plan on the task board).
   if (kind === 'note') {
@@ -597,6 +709,7 @@ function Bubble({
       {!mine && <AgentAvatar agent={agent} size={32} />}
       <div className={cn('max-w-[78%]', mine && 'text-right')}>
         {badge && <span className={cn('mb-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold', badge.className)}>{badge.label}</span>}
+        {(text || !hasFiles) && (
         <p
           className={cn(
             'whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2.5 text-left text-sm leading-relaxed',
@@ -610,7 +723,9 @@ function Bubble({
         >
           {mine ? text : <FormattedText text={text} />}
         </p>
-        {attachments && attachments.length > 0 && <ImagePreviews images={attachments} />}
+        )}
+        {attachments && attachments.length > 0 && <AttachmentPreviews items={attachments} />}
+        {documents?.map((d, i) => <DocumentPreview key={`${d.name}-${i}`} doc={d} />)}
         {at && <p className="mt-1 px-1 text-[10px] text-[#20212A]/35">{timeFmt(at)}</p>}
       </div>
     </div>
@@ -627,6 +742,78 @@ function TypingBubble({ agent }: { agent: WorkspaceAgent }) {
         ))}
       </div>
     </div>
+  );
+}
+
+/** Files that came with a message: videos and audio play inline; images open full size. */
+function AttachmentPreviews({ items }: { items: NonNullable<ChatMessage['attachments']> }) {
+  const images = items.filter((a) => a.type === 'image' && !isDriveUrl(a.url));
+  const media = items.filter((a) => a.type !== 'image' || isDriveUrl(a.url));
+  return (
+    <>
+      {media.map((m) =>
+        isDriveUrl(m.url) ? (
+          <DriveAttachment key={m.url} item={m} />
+        ) : m.type === 'video' ? (
+          <video key={m.url} src={videoPreviewSrc(m.url)} controls playsInline preload="metadata" className="mt-1.5 max-h-72 w-48 rounded-xl bg-black ring-1 ring-[#20212A]/[0.06]" aria-label={m.name} />
+        ) : (
+          <div key={m.url} className="mt-1.5 rounded-xl bg-[#F7F6FA] p-2 ring-1 ring-[#20212A]/[0.06]">
+            <p className="mb-1 flex items-center gap-1.5 truncate text-xs text-[#20212A]/60">
+              <Music className="size-3.5 shrink-0" /> {m.name}
+            </p>
+            <audio src={m.url} controls preload="none" className="h-8 w-60 max-w-full" aria-label={m.name} />
+          </div>
+        ),
+      )}
+      {images.length > 0 && <ImagePreviews images={images} />}
+    </>
+  );
+}
+
+/** A text file sent with a message: its name and size, opening to show what it says. */
+function DocumentPreview({ doc }: { doc: MessageDocument }) {
+  return (
+    <details className="group mt-1.5 inline-block w-64 max-w-full rounded-xl bg-[#F7F6FA] text-left ring-1 ring-[#20212A]/[0.06]">
+      <summary className="flex cursor-pointer list-none items-center gap-2 p-2 [&::-webkit-details-marker]:hidden">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white">
+          <FileText className="size-4 text-[#20212A]/50" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold text-[#20212A]">{doc.name}</span>
+          <span className="block text-[11px] text-[#20212A]/50">
+            Text · {doc.text.length.toLocaleString()} characters · <span className="group-open:hidden">Show</span>
+            <span className="hidden group-open:inline">Hide</span>
+          </span>
+        </span>
+      </summary>
+      <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words border-t border-[#20212A]/[0.06] p-2.5 font-sans text-xs leading-relaxed text-[#20212A]/80">{doc.text}</pre>
+    </details>
+  );
+}
+
+/** A file from the user's Google Drive: it stays there, so it's shown as a card that opens it in Drive. */
+function DriveAttachment({ item }: { item: NonNullable<ChatMessage['attachments']>[number] }) {
+  const [thumb, setThumb] = useState(true);
+  return (
+    <a href={item.url} target="_blank" rel="noreferrer" className="mt-1.5 flex w-60 max-w-full items-center gap-2.5 rounded-xl bg-[#F7F6FA] p-2 ring-1 ring-[#20212A]/[0.06] transition hover:bg-[#F1EFF6]">
+      <span className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white">
+        {thumb && item.type !== 'audio' ? (
+          // eslint-disable-next-line @next/next/no-img-element -- Drive thumbnail through Poppit
+          <img src={driveThumb(item.url) ?? ''} alt="" onError={() => setThumb(false)} className="size-full object-cover" />
+        ) : item.type === 'audio' ? (
+          <Music className="size-4 text-[#20212A]/50" />
+        ) : (
+          <Film className="size-4 text-[#20212A]/50" />
+        )}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-semibold text-[#20212A]">{item.name}</span>
+        <span className="flex items-center gap-1 text-[11px] text-[#20212A]/50">
+          <DriveIcon className="size-3" /> Google Drive · {item.type}
+        </span>
+      </span>
+      <ExternalLink className="size-3.5 shrink-0 text-[#20212A]/35" />
+    </a>
   );
 }
 

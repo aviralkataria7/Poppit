@@ -147,6 +147,7 @@ function toDraft(doc: DocumentSnapshot<DocumentData>): Draft {
     hashtags: Array.isArray(d.hashtags) ? d.hashtags : [],
     imageUrls: Array.isArray(d.imageUrls) ? d.imageUrls : [],
     notes: d.notes ?? null,
+    videoProjectId: typeof d.videoProjectId === 'string' ? d.videoProjectId : null,
     status: d.status === 'discarded' ? 'discarded' : 'draft',
     createdAt: ms(d.createdAt),
   };
@@ -353,9 +354,14 @@ export async function savePlanSummary(uid: string, planId: string, summary: stri
 }
 
 /** The user's most recent plans with their tasks, runs and activity, newest first. */
-export async function listRecentPlans(uid: string, limit = 10): Promise<PlanWithTasks[]> {
-  const snap = await plansRef(uid).orderBy('createdAt', 'desc').limit(limit).get();
-  const plans = snap.docs.map(toPlan);
+/** The latest plans with their tasks. With `campaignId`, only that campaign's (sorted in memory: no index needed). */
+export async function listRecentPlans(uid: string, limit = 10, campaignId?: string | null): Promise<PlanWithTasks[]> {
+  const plans = campaignId
+    ? (await plansRef(uid).where('campaignId', '==', campaignId).get()).docs
+        .map(toPlan)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, limit)
+    : (await plansRef(uid).orderBy('createdAt', 'desc').limit(limit).get()).docs.map(toPlan);
   if (plans.length === 0) return [];
 
   // `in` queries take up to 30 values; `limit` is capped well below that. Sorted in memory, so
@@ -832,7 +838,7 @@ export async function listCampaignTasks(uid: string, campaignId: string): Promis
 
 // ---------- drafts and research ----------
 
-type WorkRef = { campaignId: string | null; planId: string; taskId: string; runId: string };
+type WorkRef = { campaignId: string | null; planId: string | null; taskId: string | null; runId: string | null; videoProjectId?: string };
 
 /** Saves a draft the Creator Agent wrote. */
 export async function saveDraft(uid: string, ref: WorkRef, draft: Pick<Draft, 'platform' | 'type' | 'title' | 'body' | 'hashtags' | 'imageUrls' | 'notes'>): Promise<string> {

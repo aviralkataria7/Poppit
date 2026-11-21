@@ -30,7 +30,11 @@ const ref = (uid: string) => getAdminDb().collection('users').doc(uid).collectio
 const VIDEO = /\.(mp4|mov|webm|m4v)(\?|$)/i;
 
 /** Records a new media item (never throws: the upload itself already succeeded). */
-export async function recordMedia(uid: string, campaignId: string | null, media: Pick<PostMedia, 'url' | 'fileId' | 'name' | 'source' | 'width' | 'height'> & { kind?: 'image' | 'video' }) {
+export async function recordMedia(
+  uid: string,
+  campaignId: string | null,
+  media: Pick<PostMedia, 'url' | 'fileId' | 'name' | 'source' | 'width' | 'height'> & { kind?: 'image' | 'video'; driveId?: string },
+) {
   try {
     await ref(uid).add({
       campaignId,
@@ -42,6 +46,7 @@ export async function recordMedia(uid: string, campaignId: string | null, media:
       width: media.width ?? null,
       height: media.height ?? null,
       hidden: false,
+      ...(media.driveId ? { driveId: media.driveId } : {}),
       createdAt: Timestamp.now(),
     });
   } catch (error) {

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import type { AgentSettings } from '@/lib/agent-settings';
 import { AGENT_ROLES } from '@/lib/agent-roles';
 import type { Task } from '@/lib/orchestration/types';
-import { AGENT_MODEL, getOpenAIClient } from './openai-client';
+import { initAgentsSdk } from './openai-client';
+import { masterModel } from './models';
 import { REVIEW_INSTRUCTIONS, buildConsultInstructions, buildSummaryInstructions } from './agent-instructions';
 
 // The Master Agent's work behind the scenes, while a plan runs: answering specialists' questions,
@@ -28,8 +29,8 @@ let agents: {
 
 function getAgents() {
   if (!agents) {
-    getOpenAIClient();
-    const model = AGENT_MODEL ? { model: AGENT_MODEL } : {};
+    initAgentsSdk();
+    const model = { model: masterModel() };
     agents = {
       consult: new Agent<SettingsContext, typeof consultSchema>({
         name: 'Master Agent',
@@ -52,7 +53,16 @@ export function clip(text: string, max: number): string {
 }
 
 function describeTask(task: Task) {
-  return `Task for the ${agentName(task.agentType)}: ${task.title}\nInstructions: ${task.instructions}`;
+  const parts = [`Task for the ${agentName(task.agentType)}: ${task.title}\nOriginal instructions: ${task.instructions}`];
+  // What the user said later wins over the original instructions (e.g. "skip the first one").
+  const answered = task.clarifications.filter((c) => c.answer);
+  const later = [
+    ...task.notes.map((n) => `- ${n.text}`),
+    ...answered.map((c) => `- Q: ${c.question}\n  A: ${c.answer}`),
+    ...(task.feedback ? [`- Revision requested: ${task.feedback}`] : []),
+  ];
+  if (later.length) parts.push(`Later information from the user, oldest first (it overrides the original instructions wherever they disagree):\n${later.join('\n')}`);
+  return parts.join('\n\n');
 }
 
 export type ConsultResult = { kind: 'answer'; answer: string } | { kind: 'escalate'; question: string };

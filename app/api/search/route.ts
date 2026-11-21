@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   const campaign = await getActiveCampaign(user.uid);
   if (!campaign) return Response.json({ hits: [] });
 
-  const [posts, drafts, plans] = await Promise.all([listCampaignPosts(user.uid, campaign.id), listCampaignAiDrafts(user.uid, campaign.id), listRecentPlans(user.uid, 30)]);
+  const [posts, drafts, plans] = await Promise.all([listCampaignPosts(user.uid, campaign.id), listCampaignAiDrafts(user.uid, campaign.id), listRecentPlans(user.uid, 30, campaign.id)]);
   const hits: Hit[] = [];
   for (const p of posts) {
     const text = `${p.title} ${p.caption} ${p.hashtags.join(' ')}`;

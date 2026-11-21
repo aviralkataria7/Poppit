@@ -4,11 +4,13 @@ import { inngest } from '@/lib/inngest/client';
 import { agentFunctions } from '@/lib/inngest/agent-tasks';
 import { postFunctions } from '@/lib/inngest/publish-posts';
 import { analyticsFunctions } from '@/lib/inngest/analytics';
+import { videoFunctions } from '@/lib/inngest/video';
+import { mediaFunctions } from '@/lib/inngest/media';
 import { resendQueuedTasks } from '@/lib/orchestration/scheduler';
 import { ensurePublishJobs } from '@/lib/posts/publish';
 import { sleepIdleComputers } from '@/lib/sandbox/computer';
 
-const functions = [...agentFunctions, ...postFunctions, ...analyticsFunctions];
+const functions = [...agentFunctions, ...postFunctions, ...analyticsFunctions, ...videoFunctions, ...mediaFunctions];
 
 // The background worker: runs every agent task, post publishing (and the cron and campaign-end jobs) outside
 // Next.js. It keeps a connection open to Inngest (the local dev server in development) and Inngest

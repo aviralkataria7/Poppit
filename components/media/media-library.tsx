@@ -1,14 +1,15 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Check, Copy, ExternalLink, ImagePlus, Images, Loader2, PenLine, Play, Trash2, Upload } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { thumbnail, videoPoster } from '@/lib/imagekit/transformations';
+import { thumbnail, videoPoster, videoPreviewSrc } from '@/lib/imagekit/transformations';
 import type { LibraryItem } from '@/lib/media-library';
 import { card } from '@/components/posts/platforms';
 import { uploadVideo } from '@/components/posts/post-composer';
+import { DriveButton } from '@/components/drive/drive-button';
 
 // The media library: every image and video in the campaign (uploads, AI images, edits and the
 // agents' images). Filter, upload, copy a link, select several and start a post with them.
@@ -23,12 +24,20 @@ const FILTERS: { key: Filter; label: string }[] = [
 ];
 const SOURCE: Record<LibraryItem['source'], string> = { upload: 'Upload', generated: 'AI image', edited: 'Edited', agent: 'AI team' };
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
+/** Most files in one upload (a whole series of reels fits). */
+const MAX_UPLOAD_FILES = 200;
+/** How long the library keeps checking for Drive imports to land. */
+const IMPORT_WATCH_MS = 20 * 60_000;
 
 export function MediaLibrary({ items }: { items: LibraryItem[] }) {
   const router = useRouter();
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<string[]>([]);
-  const [uploading, setUploading] = useState(false);
+  const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null);
+  // Drive files being copied into the library in the background: how many, and since when.
+  const [importing, setImporting] = useState<{ count: number; baseline: number; since: number } | null>(null);
+  const pendingDrive = useRef<string[]>([]);
+  const driveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -39,10 +48,14 @@ export function MediaLibrary({ items }: { items: LibraryItem[] }) {
 
   const upload = async (files: FileList | null) => {
     if (!files?.length) return;
-    setUploading(true);
+    const list = Array.from(files);
+    const picked = list.slice(0, MAX_UPLOAD_FILES);
+    setUploading({ done: 0, total: picked.length });
     setError(null);
-    try {
-      for (const file of Array.from(files).slice(0, 10)) {
+    // One at a time (videos are large); a file that fails doesn't stop the rest.
+    const failed: string[] = [];
+    for (const [i, file] of picked.entries()) {
+      try {
         if (file.type.startsWith('video/')) {
           await uploadVideo(file);
         } else if (IMAGE_TYPES.includes(file.type)) {
@@ -50,19 +63,52 @@ export function MediaLibrary({ items }: { items: LibraryItem[] }) {
           form.append('file', file);
           const res = await fetch('/api/media/upload', { method: 'POST', body: form });
           const data = await res.json().catch(() => null);
-          if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : `Couldn’t upload ${file.name}.`);
+          if (!res.ok) throw new Error(typeof data?.error === 'string' ? data.error : 'upload failed');
         } else {
-          throw new Error(`${file.name} isn’t an image or video Poppit can use.`);
+          throw new Error('not an image or video Poppit can use');
         }
+      } catch (e) {
+        failed.push(`${file.name} (${e instanceof Error ? e.message : 'upload failed'})`);
       }
-      router.refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'The upload failed.');
-    } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
+      setUploading({ done: i + 1, total: picked.length });
+      // Show finished files as they arrive in a long upload.
+      if ((i + 1) % 5 === 0) router.refresh();
     }
+    router.refresh();
+    const skipped = list.length - picked.length;
+    if (failed.length || skipped)
+      setError(
+        [failed.length ? `${failed.length} file${failed.length === 1 ? '' : 's'} didn’t upload: ${failed.slice(0, 5).join('; ')}${failed.length > 5 ? '…' : ''}` : '', skipped ? `Only ${MAX_UPLOAD_FILES} files go in one upload; ${skipped} weren’t uploaded.` : '']
+          .filter(Boolean)
+          .join(' '),
+      );
+    setUploading(null);
+    if (fileRef.current) fileRef.current.value = '';
   };
+
+  // Files picked in Google Drive arrive one by one: send them for import together.
+  const queueDrive = (fileId: string) => {
+    pendingDrive.current.push(fileId);
+    if (driveTimer.current) clearTimeout(driveTimer.current);
+    driveTimer.current = setTimeout(async () => {
+      const fileIds = pendingDrive.current.splice(0);
+      const res = await fetch('/api/media/import-drive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileIds }) }).catch(() => null);
+      const data = await res?.json().catch(() => null);
+      if (!res?.ok) return setError(typeof data?.error === 'string' ? data.error : 'Couldn’t start the Google Drive import. Please try again.');
+      setImporting((cur) => ({ count: (cur?.count ?? 0) + (data?.queued ?? fileIds.length), baseline: cur?.baseline ?? items.length, since: cur?.since ?? Date.now() }));
+    }, 800);
+  };
+
+  // While Drive files are being copied, check the library every few seconds until they've all landed.
+  useEffect(() => {
+    if (!importing) return;
+    if (items.length >= importing.baseline + importing.count || Date.now() - importing.since > IMPORT_WATCH_MS) {
+      setImporting(null);
+      return;
+    }
+    const t = setTimeout(() => router.refresh(), 6000);
+    return () => clearTimeout(t);
+  }, [importing, items.length, router]);
 
   const remove = async (item: LibraryItem) => {
     const res = await fetch(`/api/media/library/${encodeURIComponent(item.id)}`, { method: 'DELETE' }).catch(() => null);
@@ -110,17 +156,33 @@ export function MediaLibrary({ items }: { items: LibraryItem[] }) {
               <PenLine className="size-4" /> New post with {selected.length}
             </Link>
           )}
+          <DriveButton
+            kinds={['video', 'image']}
+            multiple
+            align="right"
+            disabled={!!uploading}
+            onAdded={(f) => queueDrive(f.id)}
+            onError={(message) => setError(message)}
+            className="inline-flex h-11 items-center gap-2 rounded-2xl bg-white px-4 text-sm font-semibold text-[#20212A] ring-1 ring-[#20212A]/10 transition hover:bg-[#F4F2F9]"
+          />
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            disabled={uploading}
+            disabled={!!uploading}
             className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[#20212A] px-4 text-sm font-semibold text-white shadow-[0_10px_20px_-10px_rgba(32,33,42,0.7)] transition hover:bg-[#33343f] disabled:opacity-60"
           >
-            {uploading ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading ? 'Uploading…' : 'Upload'}
+            {uploading ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading ? `Uploading ${Math.min(uploading.done + 1, uploading.total)} of ${uploading.total}…` : 'Upload'}
           </button>
           <input ref={fileRef} type="file" multiple accept={[...IMAGE_TYPES, 'video/mp4', 'video/quicktime', 'video/webm'].join(',')} className="hidden" onChange={(e) => upload(e.target.files)} />
         </div>
       </div>
+
+      {importing && (
+        <p role="status" className="flex items-center gap-2 rounded-2xl bg-[#EEF4FF] px-4 py-2.5 text-sm text-[#2F5BD3]">
+          <Loader2 className="size-4 shrink-0 animate-spin" />
+          Copying {importing.count} file{importing.count === 1 ? '' : 's'} from Google Drive. They appear here as each one finishes; you can leave this page.
+        </p>
+      )}
 
       {error && (
         <p role="alert" className="rounded-2xl bg-[#FFF4F4] px-4 py-2.5 text-sm text-[#B42318]">
@@ -152,7 +214,7 @@ export function MediaLibrary({ items }: { items: LibraryItem[] }) {
                       // eslint-disable-next-line @next/next/no-img-element -- ImageKit video thumbnail
                       <img src={poster} alt={item.name} loading="lazy" className="size-full object-cover" />
                     ) : (
-                      <video src={item.url} muted playsInline preload="metadata" className="size-full object-cover" />
+                      <video src={videoPreviewSrc(item.url)} muted playsInline preload="metadata" className="size-full object-cover" />
                     )
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element -- ImageKit URL, resized by ImageKit

@@ -207,7 +207,7 @@ export async function ownsCampaign(uid: string, campaignId: string): Promise<boo
   return doc.exists && doc.get('ownerId') === uid;
 }
 
-export type AiDraft = Pick<Draft, 'id' | 'platform' | 'type' | 'title' | 'body' | 'hashtags' | 'imageUrls' | 'createdAt'> & { postId: string | null };
+export type AiDraft = Pick<Draft, 'id' | 'platform' | 'type' | 'title' | 'body' | 'hashtags' | 'imageUrls' | 'createdAt' | 'videoProjectId'> & { postId: string | null };
 
 /** The Creator Agent's drafts for a campaign that haven't become posts yet, newest first. */
 export async function listCampaignAiDrafts(uid: string, campaignId: string): Promise<AiDraft[]> {
@@ -225,6 +225,7 @@ export async function listCampaignAiDrafts(uid: string, campaignId: string): Pro
         imageUrls: Array.isArray(x.imageUrls) ? x.imageUrls : [],
         createdAt: ms(x.createdAt),
         postId: x.postId ?? null,
+        videoProjectId: typeof x.videoProjectId === 'string' ? x.videoProjectId : null,
         status: x.status,
       };
     })
@@ -247,6 +248,7 @@ export async function getAiDraft(uid: string, draftId: string): Promise<AiDraft 
     imageUrls: Array.isArray(x.imageUrls) ? x.imageUrls : [],
     createdAt: ms(x.createdAt),
     postId: x.postId ?? null,
+    videoProjectId: typeof x.videoProjectId === 'string' ? x.videoProjectId : null,
   };
 }
 

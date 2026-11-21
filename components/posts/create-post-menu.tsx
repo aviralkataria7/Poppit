@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import { Menu } from '@base-ui/react/menu';
-import { Bot, ChevronDown, PenLine, Plus } from 'lucide-react';
+import { Bot, ChevronDown, Clapperboard, PenLine, Plus } from 'lucide-react';
 
-// "Create Post": write one by hand (the post editor), or brief the AI team (the Master Agent).
+// "Create Post": write one by hand (the post editor), make a video (the Video Studio), or brief the
+// AI team (the Master Agent).
 
 export function CreatePostMenu({ className }: { className?: string }) {
   return (
@@ -24,6 +25,15 @@ export function CreatePostMenu({ className }: { className?: string }) {
               <span>
                 <span className="block text-sm font-semibold text-[#20212A]">Create Manually</span>
                 <span className="block text-xs text-[#20212A]/50">Write it, add images and schedule it yourself</span>
+              </span>
+            </Menu.LinkItem>
+            <Menu.LinkItem render={<Link href="/dashboard/videos/new" />} className="flex cursor-pointer items-start gap-3 rounded-xl p-2.5 outline-none data-[highlighted]:bg-[#F7F6FA]">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#F3E8FF] text-[#9333EA]">
+                <Clapperboard className="size-4" />
+              </span>
+              <span>
+                <span className="block text-sm font-semibold text-[#20212A]">Make a Video</span>
+                <span className="block text-xs text-[#20212A]/50">Describe it; the Video Editor storyboards it for you to edit and render</span>
               </span>
             </Menu.LinkItem>
             <Menu.LinkItem render={<Link href="/dashboard/agent?agent=master" />} className="flex cursor-pointer items-start gap-3 rounded-xl p-2.5 outline-none data-[highlighted]:bg-[#F7F6FA]">

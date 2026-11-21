@@ -1,6 +1,8 @@
 import 'server-only';
 import type { Timestamp } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebase-admin';
+import { browserProvider } from '@/lib/sandbox/computer';
+import { localChromeVisible } from '@/lib/sandbox/local-chrome';
 import { getArtifacts, listCampaignTasks } from './store';
 import { SPECIALIST_IDS, type AgentStatus, type CampaignAgentStatus, type SandboxState, type SpecialistId, type Task } from './types';
 
@@ -70,6 +72,9 @@ export async function getCampaignAgentStatus(uid: string, campaignId: string): P
       state: (campaign.get('sandbox.state') as SandboxState | undefined) ?? 'none',
       lockedBy: liveLock?.kind ?? null,
       agentType: liveLock?.kind === 'agent' ? liveLock.agentType : null,
+      // A visible Chrome window on this Mac already shows everything; the live view is for a
+      // browser you can't see (E2B, headless, or Poppit running on a server).
+      liveView: !(browserProvider() === 'local' && localChromeVisible()),
     },
     agents,
     now: Date.now(),

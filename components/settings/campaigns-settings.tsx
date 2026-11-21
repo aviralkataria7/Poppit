@@ -141,7 +141,7 @@ function CampaignItem({ campaign, active, offices }: { campaign: CampaignRow; ac
       {mode === 'delete' && (
         <div className="mt-4 grid max-w-lg gap-2 rounded-2xl bg-[#FFF4F4] p-4">
           <p className="text-sm text-[#20212A]/75">
-            Deletes <strong>{campaign.name}</strong> with its posts, AI team work, drafts, files and browser. Scheduled posts won’t be published. This can’t be undone.
+            Deletes <strong>{campaign.name}</strong> with its posts, AI team work, chats, drafts, files and browser. Scheduled posts won’t be published. This can’t be undone.
           </p>
           <label htmlFor={`delete-${campaign.id}`} className="text-sm text-[#20212A]">
             Type the campaign name to confirm

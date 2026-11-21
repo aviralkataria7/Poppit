@@ -37,7 +37,6 @@ export function OfficeCard({ office, scene, selectedId, onSelectAgent, working =
       <div className="flex items-start justify-between gap-4 px-2 pb-3 pt-1 sm:px-2">
         <div className="min-w-0">
           <h2 className="text-lg font-bold tracking-tight text-[#20212A]">AI Agent Office</h2>
-          <p className="mt-0.5 truncate text-sm text-[#20212A]/50">{office?.name ?? 'No office selected'}</p>
         </div>
         {agents > 0 && working !== null && (
           <span

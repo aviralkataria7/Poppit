@@ -44,6 +44,8 @@ export type AnalyticsPost = {
   /** Made by the AI team (Creator / Scheduler Agent). */
   aiMade: boolean;
   syncedAt: number;
+  /** When Poppit noticed the post was deleted on the platform (its last numbers are kept), or null. */
+  removedAt: number | null;
 };
 
 export type SyncState = { syncedAt: number | null; error: string | null; windowDays: number | null };

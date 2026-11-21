@@ -3,6 +3,7 @@ import { notify } from '@/lib/notifications';
 import { getCampaignBrand } from '@/lib/brand-store';
 import { saveChatMessage } from '@/lib/agent-chats';
 import { agentName, reviewDeliverable, summarizePlan } from '@/lib/ai/master-review';
+import { withUserAI } from '@/lib/integrations/ai-keys';
 import type { AgentRunOutcome, AgentTaskContext } from '@/lib/agents/context';
 import { definitionOf } from '@/lib/agents/registry';
 import { resumeAgentTask, runAgentTask } from '@/lib/agents/run';
@@ -111,7 +112,7 @@ async function buildContext(uid: string, task: Task, runId: string, revision: bo
     handoff,
     handoffDrafts: handoffDrafts.filter((d) => d.status === 'draft'),
     usesSandbox: definitionOf(task.agentType).usesSandbox && Boolean(task.campaignId),
-    deadlineAt: Date.now() + (revision ? Math.min(budget, REVISION_BUDGET_MS) : budget),
+    deadlineAt: Date.now() + (revision ? Math.min(budget, definitionOf(task.agentType).revisionBudgetMs ?? REVISION_BUDGET_MS) : budget),
     pausedAt: null,
     sources: [],
     draftIds: [],
@@ -151,7 +152,7 @@ async function settle(uid: string, task: Task, runId: string, outcome: AgentRunO
   if (task.campaignId && !(await otherTaskRunning(uid, task.campaignId, task.id))) await pauseComputer(task.campaignId);
   await statusEvent(uid, task, 'waiting_for_user', `${agentName(task.agentType)} needs you: ${waitingFor.reason}`);
   await notify(uid, { kind: 'needs_you', title: `${agentName(task.agentType)} needs you`, body: waitingFor.reason, href: `/dashboard/agent?agent=${task.agentType}`, campaignId: task.campaignId });
-  await saveChatMessage(uid, MASTER_ID, {
+  await saveChatMessage(uid, task.campaignId, MASTER_ID, {
     from: 'agent',
     kind: 'clarification',
     planId: task.planId,
@@ -193,7 +194,7 @@ export async function reviewWork(uid: string, taskId: string, output: string): P
 
   let review = { approved: true, feedback: '' };
   try {
-    review = await reviewDeliverable({ settings: ctx.settings, goal: ctx.goal, task, output });
+    review = await withUserAI(uid, () => reviewDeliverable({ settings: ctx.settings, goal: ctx.goal, task, output }));
   } catch (error) {
     console.error(`Review of task ${taskId} failed; accepting the work:`, error);
   }
@@ -268,7 +269,7 @@ export async function finishRun(
     await transitionPlan(uid, task.planId, ['running'], 'needs_input');
     await statusEvent(uid, task, 'needs_input', `${agentName(task.agentType)} is waiting for your answer`);
     await notify(uid, { kind: 'question', title: `${agentName(task.agentType)} has a question`, body: input.question, href: '/dashboard/agent', campaignId: task.campaignId });
-    await saveChatMessage(uid, MASTER_ID, {
+    await saveChatMessage(uid, task.campaignId, MASTER_ID, {
       from: 'agent',
       kind: 'clarification',
       planId: task.planId,
@@ -357,7 +358,7 @@ async function reportFailure(uid: string, task: Task, error: string, status: 'fa
   await statusEvent(uid, task, status, error);
   if (!(await transitionPlan(uid, task.planId, ['running', 'needs_input'], 'failed', { error }))) return;
   await notify(uid, { kind: 'plan_failed', title: 'A plan hit a problem', body: error, href: '/dashboard/agent', campaignId: task.campaignId });
-  await saveChatMessage(uid, MASTER_ID, {
+  await saveChatMessage(uid, task.campaignId, MASTER_ID, {
     from: 'agent',
     kind: 'problem',
     planId: task.planId,
@@ -378,7 +379,7 @@ export async function updatePlanProgress(uid: string, planId: string): Promise<v
     const { settings } = await getPlanContext(uid, planId);
     let summary: string;
     try {
-      summary = await summarizePlan({ settings, goal: plan.goal, tasks: live });
+      summary = await withUserAI(uid, () => summarizePlan({ settings, goal: plan.goal, tasks: live }));
     } catch (error) {
       // Still deliver the work if the summary fails.
       console.error(`Summary for plan ${planId} failed:`, error);
@@ -400,7 +401,7 @@ export async function updatePlanProgress(uid: string, planId: string): Promise<v
     }
     await savePlanSummary(uid, planId, summary);
     await notify(uid, { kind: 'plan_done', title: 'Your AI team finished', body: plan.goal, href: '/dashboard/agent', campaignId: live[0]?.campaignId ?? null });
-    await saveChatMessage(uid, MASTER_ID, {
+    await saveChatMessage(uid, plan.campaignId, MASTER_ID, {
       from: 'agent',
       kind: 'summary',
       planId,

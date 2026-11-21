@@ -61,6 +61,7 @@ export const getAnalyticsSummaryTool = tool({
       `Published: ${s.published}. Failed: ${s.failed}. Success rate: ${pct(s.successRate)}.`,
       `Views: ${fmt(s.views)} (reported by ${s.coverage.withViews} of ${s.published} posts). Engagement (likes+comments+shares+saves): ${fmt(s.engagement)} (reported by ${s.coverage.withEngagement}). Engagement rate: ${pct(s.engagementRate)}.`,
       s.coverage.pending ? `${s.coverage.pending} post(s) have no analytics yet (they appear after the next sync).` : '',
+      filtered.some((r) => r.removedAt) ? `${filtered.filter((r) => r.removedAt).length} of these posts were deleted on the platform; their last synced numbers are included. Say so if it matters.` : '',
       `By platform:\n${s.platforms.map((p) => `- ${p.platform}: ${p.posts} posts, views ${fmt(p.views)}, engagement ${fmt(p.engagement)}`).join('\n')}`,
       `Days with posts:\n${active.map((d) => `- ${d.date}: ${d.published} published${d.failed ? `, ${d.failed} failed` : ''}, views ${fmt(d.views)}, engagement ${fmt(d.engagement)}`).join('\n')}`,
     ]
@@ -89,7 +90,7 @@ export const listTopPostsTool = tool({
       .slice(0, limit);
     if (!ranked.length) return `${note}\nNo published posts with ${sort_by} data in the last ${days} days.`;
     return `${note}\n${ranked
-      .map((r, i) => `${i + 1}. [${r.platform}${r.accountName ? ` · ${r.accountName}` : ''}] ${new Date(r.postTime).toISOString().slice(0, 10)} — ${sort_by} ${fmt(value(r))}\n   "${r.text.slice(0, 140).replace(/\s+/g, ' ')}"\n   metrics: ${metricLine(r.metrics)}${r.postUrl ? `\n   link: ${r.postUrl}` : ''}\n   post_id: ${r.id}`)
+      .map((r, i) => `${i + 1}. [${r.platform}${r.accountName ? ` · ${r.accountName}` : ''}] ${new Date(r.postTime).toISOString().slice(0, 10)} — ${sort_by} ${fmt(value(r))}\n   "${r.text.slice(0, 140).replace(/\s+/g, ' ')}"\n   metrics: ${metricLine(r.metrics)}${r.removedAt ? `\n   DELETED on ${r.platform} (noticed ${new Date(r.removedAt).toISOString().slice(0, 10)}); these are its last numbers` : r.postUrl ? `\n   link: ${r.postUrl}` : ''}\n   post_id: ${r.id}`)
       .join('\n')}`;
   },
 });
@@ -106,6 +107,7 @@ export const getPostAnalyticsTool = tool({
     const growth = r.history.map((h) => `- ${new Date(h.at).toISOString().slice(0, 16).replace('T', ' ')}: views ${fmt(h.views)}, engagement ${fmt(h.engagement)}`).slice(-12);
     return [
       `Post ${post_id} (${r.platform}${r.accountName ? ` · ${r.accountName}` : ''}), published ${new Date(r.postTime).toISOString().slice(0, 10)}. Numbers from ${r.metricsAt ? new Date(r.metricsAt).toISOString() : 'never'}.`,
+      r.removedAt ? `This post was DELETED on ${r.platform} (noticed ${new Date(r.removedAt).toISOString().slice(0, 10)}): the numbers below are the last ones before it was removed. Don't treat it as live.` : '',
       `Latest: ${metricLine(r.metrics)}.`,
       r.postUrl ? `Link: ${r.postUrl}` : '',
       growth.length > 1 ? `Over time:\n${growth.join('\n')}` : 'Only one snapshot so far; growth builds up with each sync.',

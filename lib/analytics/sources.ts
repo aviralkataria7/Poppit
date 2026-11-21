@@ -11,6 +11,9 @@ import type { Metrics } from './types';
 //
 // Only real numbers: anything a platform doesn't report stays null.
 
+/** One platform's posts, and whether the list is complete for the window (safe to infer deletions). */
+type PlatformPosts = { posts: SourcePost[]; complete: boolean };
+
 export type SourcePost = {
   platform: PostPlatform;
   /** The platform's id for the post (YouTube video id, Instagram media id). */
@@ -34,17 +37,19 @@ async function getJson<T>(url: string, init: RequestInit, what: string): Promise
   return body;
 }
 
-async function youtubePosts(uid: string, since: number, accountName: string): Promise<SourcePost[]> {
+async function youtubePosts(uid: string, since: number, accountName: string): Promise<PlatformPosts> {
   const { token } = await directToken(uid, 'youtube');
   const auth = { headers: { Authorization: `Bearer ${token.accessToken}` } };
   const API = 'https://www.googleapis.com/youtube/v3';
   const ch = await getJson<{ items?: { contentDetails?: { relatedPlaylists?: { uploads?: string } } }[] }>(`${API}/channels?part=contentDetails&mine=true`, auth, 'YouTube channel');
   const uploads = ch.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
-  if (!uploads) return [];
+  if (!uploads) return { posts: [], complete: true };
 
   // Newest first; stop at the first page that goes past the window.
   const ids: string[] = [];
   let pageToken = '';
+  // Complete = every upload in the window was listed (not stopped by the page limit).
+  let complete = false;
   for (let page = 0; page < 6; page++) {
     const list = await getJson<{ nextPageToken?: string; items?: { contentDetails?: { videoId?: string; videoPublishedAt?: string } }[] }>(
       `${API}/playlistItems?part=contentDetails&maxResults=50&playlistId=${uploads}${pageToken ? `&pageToken=${pageToken}` : ''}`,
@@ -57,7 +62,10 @@ async function youtubePosts(uid: string, since: number, accountName: string): Pr
       if (at && at < since) older = true;
       else if (it.contentDetails?.videoId) ids.push(it.contentDetails.videoId);
     }
-    if (older || !list.nextPageToken) break;
+    if (older || !list.nextPageToken) {
+      complete = true;
+      break;
+    }
     pageToken = list.nextPageToken;
   }
 
@@ -84,17 +92,18 @@ async function youtubePosts(uid: string, since: number, accountName: string): Pr
       });
     }
   }
-  return out;
+  return { posts: out, complete };
 }
 
 type IgMedia = { id: string; caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; like_count?: number; comments_count?: number };
 
-async function instagramPosts(uid: string, since: number, accountName: string): Promise<SourcePost[]> {
+async function instagramPosts(uid: string, since: number, accountName: string): Promise<PlatformPosts> {
   const { token, externalId: igId } = await directToken(uid, 'instagram');
   const q = (params: Record<string, string>) => new URLSearchParams({ ...params, access_token: token.accessToken, appsecret_proof: appSecretProof(token.accessToken) });
 
   const media: IgMedia[] = [];
   let url = `${GRAPH}/${igId}/media?${q({ fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count', limit: '50' })}`;
+  let complete = false;
   for (let page = 0; page < 6 && url; page++) {
     const res = await getJson<{ data?: IgMedia[]; paging?: { next?: string } }>(url, {}, 'Instagram media');
     let older = false;
@@ -103,6 +112,7 @@ async function instagramPosts(uid: string, since: number, accountName: string): 
       else media.push(m);
     }
     url = older ? '' : (res.paging?.next ?? '');
+    if (!url) complete = true;
   }
 
   // Insights per post. Metric names vary by media type and API version, so ask for the common set
@@ -140,20 +150,29 @@ async function instagramPosts(uid: string, since: number, accountName: string): 
       metrics: { ...EMPTY, ...extra, likes: num(m.like_count), comments: num(m.comments_count) },
     });
   }
-  return out;
+  return { posts: out, complete };
 }
 
 /** Posts published since `since` on every connected account, with their numbers. */
-export async function fetchPublishedPosts(uid: string, since: number): Promise<{ posts: SourcePost[]; errors: string[]; connected: boolean }> {
+/**
+ * Posts published since `since` on every connected account, with their numbers. `complete` lists
+ * the platforms whose list loaded fully: only for those can a missing post be taken as deleted.
+ */
+export async function fetchPublishedPosts(uid: string, since: number): Promise<{ posts: SourcePost[]; errors: string[]; connected: boolean; complete: PostPlatform[] }> {
   const accounts = await listDirectAccounts(uid);
   const errors: string[] = [];
+  const complete: PostPlatform[] = [];
   const results = await Promise.all(
-    accounts.map((a) =>
-      (a.platform === 'youtube' ? youtubePosts(uid, since, a.label) : instagramPosts(uid, since, a.label)).catch((e) => {
+    accounts.map(async (a) => {
+      try {
+        const r = a.platform === 'youtube' ? await youtubePosts(uid, since, a.label) : await instagramPosts(uid, since, a.label);
+        if (r.complete) complete.push(a.platform);
+        return r.posts;
+      } catch (e) {
         errors.push(`${a.platform === 'youtube' ? 'YouTube' : 'Instagram'}: ${e instanceof Error ? e.message : 'failed'}`);
         return [] as SourcePost[];
-      }),
-    ),
+      }
+    }),
   );
-  return { posts: results.flat(), errors, connected: accounts.length > 0 };
+  return { posts: results.flat(), errors, connected: accounts.length > 0, complete };
 }

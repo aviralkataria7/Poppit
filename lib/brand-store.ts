@@ -1,7 +1,7 @@
 import 'server-only';
 import { Timestamp } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebase-admin';
-import { BRAND_FIELDS, type Brand } from './brand';
+import { BRAND_FIELDS, isBrandCategory, type Brand } from './brand';
 
 // Server-side storage of a campaign's brand profile (campaigns/{id}.brand).
 
@@ -21,6 +21,13 @@ export async function saveCampaignBrand(uid: string, campaignId: string, input: 
   for (const f of BRAND_FIELDS) {
     const v = input[f.key];
     if (typeof v === 'string' && v.trim()) brand[f.key] = v.trim().slice(0, f.max);
+  }
+  if (isBrandCategory(input.category)) brand.category = input.category;
+  if (typeof input.website === 'string' && /^https?:\/\/[^\s]{3,300}$/i.test(input.website.trim())) brand.website = input.website.trim();
+  if (typeof input.logoUrl === 'string' && /^https:\/\/[^\s]{3,800}$/i.test(input.logoUrl.trim())) brand.logoUrl = input.logoUrl.trim();
+  if (typeof input.colors === 'string') {
+    const colors = input.colors.split(',').map((c) => c.trim().toUpperCase()).filter((c) => /^#[0-9A-F]{6}$/.test(c)).slice(0, 6);
+    if (colors.length) brand.colors = colors.join(', ');
   }
   await ref.update({ brand, brandUpdatedAt: Timestamp.now() });
   return brand;

@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react';
 import type { MessageAttachment, MessageKind } from '@/lib/agent-chats';
+import type { MessageDocument } from '@/lib/chat-documents';
 
 // Client state for the user's saved chats, one per agent. A chat loads its latest page of messages
 // when first opened, then older pages on demand (as the user scrolls up). State is kept per agent,
@@ -22,6 +23,8 @@ export type ChatMessage = {
   planId?: string;
   /** Images shown with the message (previews of generated images). */
   attachments?: MessageAttachment[];
+  /** Text files the user attached (their contents). */
+  documents?: MessageDocument[];
 };
 
 export type ChatState = {

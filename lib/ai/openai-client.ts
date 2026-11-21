@@ -1,30 +1,36 @@
 import 'server-only';
 import OpenAI from 'openai';
-import { setDefaultOpenAIClient, setTracingDisabled } from '@openai/agents';
+import { setTracingDisabled } from '@openai/agents';
 
-// One OpenAI client for the whole server process, shared by every agent. The API key is read from
-// OPENAI_API_KEY on the server only; `server-only` makes the build fail if a client component
-// ever imports this file.
+// OpenAI clients, one per API key. There is deliberately no default client: every model call
+// uses the key of the user whose work is running (lib/integrations/ai-keys), so the server's own
+// OPENAI_API_KEY is never used for anyone but the app owner.
 //
 // Optional env:
-//   OPENAI_AGENT_MODEL       model for all agents (defaults to the Agents SDK default model)
+//   OPENAI_AGENT_MODEL       model for OpenAI agents (defaults to the Agents SDK default model)
 //   OPENAI_AGENTS_TRACING    set to "true" to send traces to the OpenAI dashboard
 
-let client: OpenAI | null = null;
+let initialized = false;
 
-export function getOpenAIClient(): OpenAI {
-  if (client) return client;
-
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error('Missing OPENAI_API_KEY: add it to your server environment.');
-
-  client = new OpenAI({ apiKey, maxRetries: 2, timeout: 60_000 });
-  // Every Agent run uses this client unless an agent is given its own model instance.
-  setDefaultOpenAIClient(client);
-  // Traces include conversation content, so they stay off unless explicitly enabled.
+/** One-time Agents SDK setup. Traces include conversation content, so they stay off unless enabled. */
+export function initAgentsSdk() {
+  if (initialized) return;
+  initialized = true;
   setTracingDisabled(process.env.OPENAI_AGENTS_TRACING !== 'true');
+}
+
+const clients = new Map<string, OpenAI>();
+
+/** The OpenAI client for an API key (cached). */
+export function openaiClientFor(apiKey: string): OpenAI {
+  let client = clients.get(apiKey);
+  if (!client) {
+    client = new OpenAI({ apiKey, maxRetries: 2, timeout: 60_000 });
+    if (clients.size > 200) clients.clear();
+    clients.set(apiKey, client);
+  }
   return client;
 }
 
-/** Model used by every agent; undefined lets the Agents SDK pick its default. */
+/** Model used by OpenAI agents; undefined lets the Agents SDK pick its default. */
 export const AGENT_MODEL = process.env.OPENAI_AGENT_MODEL || undefined;

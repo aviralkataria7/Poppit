@@ -55,6 +55,10 @@ export function AnalyticsView({
   const timeZone = useSyncExternalStore(noSubscribe, viewerZone, () => null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  // Posts deleted on Instagram / YouTube keep their last numbers; the user can leave them out.
+  const [hideDeleted, setHideDeleted] = useState(false);
+  const deletedCount = useMemo(() => records.filter((r) => r.removedAt).length, [records]);
+  const shown = useMemo(() => (hideDeleted ? records.filter((r) => !r.removedAt) : records), [records, hideDeleted]);
   const autoSynced = useRef(false);
   // Re-render the "synced … ago" label once a minute.
   const now = useSyncExternalStore(
@@ -98,7 +102,7 @@ export function AnalyticsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per visit
   }, [connected, sync.stale]);
 
-  const summary = useMemo(() => (timeZone ? summarize(records, { days, timeZone }) : null), [records, days, timeZone]);
+  const summary = useMemo(() => (timeZone ? summarize(shown, { days, timeZone }) : null), [shown, days, timeZone]);
 
   const filters = (
     <div className="flex flex-wrap items-center gap-2.5">
@@ -134,6 +138,20 @@ export function AnalyticsView({
           <path d="m6 9 6 6 6-6" />
         </svg>
       </label>
+      {deletedCount > 0 && (
+        <button
+          type="button"
+          aria-pressed={hideDeleted}
+          onClick={() => setHideDeleted((v) => !v)}
+          title="Posts you deleted on Instagram or YouTube keep the numbers they had."
+          className={cn(
+            'inline-flex h-11 items-center gap-2 rounded-2xl px-4 text-sm font-medium shadow-[0_10px_40px_-20px_rgba(32,33,42,0.25)] ring-1 transition',
+            hideDeleted ? 'bg-[#20212A] text-white ring-[#20212A]' : 'bg-white text-[#20212A] ring-[#20212A]/[0.04] hover:bg-[#FAF9FD]',
+          )}
+        >
+          {hideDeleted ? 'Deleted posts hidden' : 'Hide deleted posts'} ({deletedCount})
+        </button>
+      )}
       {connected && (
         <div className="ml-auto flex items-center gap-2 text-xs text-[#20212A]/50">
           <span aria-live="polite" data-now={now}>{syncing ? 'Syncing…' : sync.syncedAt ? `Synced ${ago(sync.syncedAt)}` : 'Not synced yet'}</span>
@@ -448,13 +466,18 @@ function TopPosts({ posts }: { posts: AnalyticsPost[] }) {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-[#20212A]">{p.text.split('\n')[0] || 'Untitled post'}</span>
+                  {p.removedAt && (
+                    <span className="mt-0.5 inline-flex rounded-full bg-[#FFF4F4] px-2 py-0.5 text-[11px] font-semibold text-[#B42318]">
+                      Deleted on {meta.label} · last numbers from {new Date(p.removedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}
+                    </span>
+                  )}
                   <span className="flex items-center gap-1.5 text-xs text-[#20212A]/50">
                     <meta.Icon className="size-3" style={{ color: meta.color }} />
                     {views !== null ? `${fmtCompact(views)} views` : 'views not reported'}
                     {engagement !== null && ` · ${fmtCompact(engagement)} eng.`}
                   </span>
                 </span>
-                {p.postUrl && (
+                {p.postUrl && !p.removedAt && (
                   <a href={p.postUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open on ${meta.label}`} className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[#20212A]/40 transition hover:bg-white hover:text-[#E2559C]">
                     <ExternalLink className="size-4" />
                   </a>

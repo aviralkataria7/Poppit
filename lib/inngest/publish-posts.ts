@@ -1,6 +1,7 @@
 import { inngest } from './client';
 import { notify } from '@/lib/notifications';
 import { failPost } from '@/lib/posts/store';
+import { deletePublishedMedia } from '@/lib/posts/cleanup';
 import { POST_PUBLISH_EVENT, claimForPublishing, ensurePublishJobs, outcome, publishTarget, saveDeliveries, type PostPublishData } from '@/lib/posts/publish';
 import type { Delivery } from '@/lib/posts/types';
 
@@ -62,6 +63,18 @@ export const publishPost = inngest.createFunction(
         campaignId: post.campaignId,
       }),
     );
+    // Live everywhere: free the storage its media used (kept if anything still needs it).
+    if (result.status === 'published' && !result.error) {
+      await step.run('delete-published-media', async () => {
+        try {
+          return { deleted: await deletePublishedMedia(postId) };
+        } catch (error) {
+          // Never fail a published post over cleanup.
+          console.error(`Cleaning up media for post ${postId} failed:`, error);
+          return { deleted: 0 };
+        }
+      });
+    }
     return { status: result.status, deliveries: deliveries.map((d) => `${d.platform}: ${d.status}`) };
   },
 );

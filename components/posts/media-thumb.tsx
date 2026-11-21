@@ -2,7 +2,7 @@
 
 import { Play } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { thumbnail, videoPoster } from '@/lib/imagekit/transformations';
+import { thumbnail, videoPoster, videoPreviewSrc } from '@/lib/imagekit/transformations';
 import { isVideo, type PostMedia } from '@/lib/posts/types';
 
 /**
@@ -13,7 +13,7 @@ export function MediaThumb({ media, width, className, playable = false }: { medi
   if (isVideo(media)) {
     const poster = videoPoster(media.url, width) ?? undefined;
     if (playable) {
-      return <video src={media.url} poster={poster} muted loop playsInline autoPlay controls={false} className={cn('bg-black object-cover', className)} aria-label={media.name} />;
+      return <video src={videoPreviewSrc(media.url)} poster={poster} muted loop playsInline autoPlay controls={false} className={cn('bg-black object-cover', className)} aria-label={media.name} />;
     }
     return (
       <span className={cn('relative block bg-black', className)}>
@@ -21,7 +21,7 @@ export function MediaThumb({ media, width, className, playable = false }: { medi
           // eslint-disable-next-line @next/next/no-img-element -- ImageKit video thumbnail
           <img src={poster} alt={media.name} loading="lazy" className="size-full object-cover" />
         ) : (
-          <video src={media.url} muted playsInline preload="metadata" className="size-full object-cover" aria-label={media.name} />
+          <video src={videoPreviewSrc(media.url)} muted playsInline preload="metadata" className="size-full object-cover" aria-label={media.name} />
         )}
         <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <span className="flex size-9 items-center justify-center rounded-full bg-black/55 text-white">

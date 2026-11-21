@@ -42,8 +42,9 @@ export default async function NewPostPage({ searchParams }: { searchParams: Prom
         media: draft.imageUrls.map((url, i) => ({
           url,
           fileId: null,
-          name: `${draft.title || 'ai-image'}-${i + 1}`,
-          kind: 'image' as const,
+          name: `${draft.title || 'ai-media'}-${i + 1}`,
+          // The Video Editor's drafts hold an MP4; everything else is an image.
+          kind: /\.(mp4|mov|webm|m4v)(\?|$)/i.test(url) ? ('video' as const) : ('image' as const),
           width: null,
           height: null,
           source: 'agent' as const,
