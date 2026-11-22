@@ -17,6 +17,35 @@ import { isUsersDriveFile } from '@/lib/drive/files';
 import { listRecentPlans } from '@/lib/orchestration/store';
 import { MASTER_ID, isChatAgentId } from '@/lib/orchestration/types';
 import { isValidTimeZone } from '@/lib/orchestration/repeat';
+import { listCampaignPosts } from '@/lib/posts/store';
+import type { MessageDocument } from '@/lib/chat-documents';
+
+/**
+ * How the campaign's latest posts were spaced, in words the Master Agent can reuse when the user
+ * asks for new posts "the same way as before" (the spacing may have been set on the Posts page or
+ * changed after the plan that made them, so the old plans alone can mislead).
+ */
+async function postingPattern(uid: string, campaignId: string | null, timeZone: string): Promise<string | null> {
+  if (!campaignId) return null;
+  const times = (await listCampaignPosts(uid, campaignId))
+    .filter((p) => p.status === 'published' || p.status === 'scheduled')
+    .map((p) => (p.status === 'published' ? p.publishedAt : p.scheduledAt) ?? 0)
+    .filter((t) => t > 0)
+    .sort((a, b) => b - a)
+    .slice(0, 20);
+  if (times.length < 3) return null;
+  const gaps = times.slice(1).map((t, i) => times[i] - t).sort((a, b) => a - b);
+  const minutes = Math.max(1, Math.round(gaps[Math.floor(gaps.length / 2)] / 60_000));
+  const every = minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`;
+  const at = (t: number) => new Date(t).toLocaleString('en-US', { timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  return `The campaign's latest ${times.length} posts went out (or are queued) about every ${every}, the newest at ${at(times[0])}.`;
+}
+
+/** Text files from the current message, or else from the user's latest message that had some (a few messages back at most). */
+function recentDocuments(current: MessageDocument[], past: { from: string; documents?: MessageDocument[] }[]): MessageDocument[] {
+  if (current.length) return current;
+  return [...past].reverse().slice(0, 6).find((m) => m.from === 'user' && m.documents?.length)?.documents ?? [];
+}
 
 // POST /api/agents/:roleId/chat — send one message to an AI agent (a specialist or the Master
 // Agent). The conversation so far is read from the database (the client only sends the new
@@ -147,9 +176,10 @@ export async function POST(request: Request, ctx: RouteContext<'/api/agents/[rol
     const brand = await getCampaignBrand(campaign?.id).catch(() => null);
     const userName = user.name ?? null;
     if (roleId === MASTER_ID) {
+      const pattern = await postingPattern(user.uid, campaign?.id ?? null, timeZone).catch(() => null);
       stream = await streamMasterReply(
         history,
-        { uid: user.uid, campaignId: campaign?.id ?? null, campaignName, userName, settings, timeZone, plans, createdPlans: [], brand },
+        { uid: user.uid, campaignId: campaign?.id ?? null, campaignName, userName, settings, timeZone, plans, createdPlans: [], brand, documents: recentDocuments(documents, past), postingPattern: pattern },
         request.signal,
       );
     } else {

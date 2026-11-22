@@ -12,6 +12,7 @@ import { masterModel } from './models';
 import { withUserAI } from '@/lib/integrations/ai-keys';
 import { buildMasterInstructions } from './agent-instructions';
 import type { ChatTurn } from './agents';
+import { documentLines, type MessageDocument } from '@/lib/chat-documents';
 
 // The Master Agent in its chat with the user. It coordinates the team through tools: creating
 // plans (tasks, assignments and dependencies), approving or cancelling them, passing on the
@@ -36,7 +37,18 @@ export type MasterRunContext = {
   accounts?: { connected: boolean; accounts: { platform: string; label: string }[] };
   /** How many actions (plans, answers, task changes) succeeded during this reply. */
   actionsTaken?: number;
+  /**
+   * Text files the user attached to this message or recently. Specialists can't see the chat, so
+   * the tools that hand work to them pass these on.
+   */
+  documents?: MessageDocument[];
+  /** How the campaign's recent posts were spaced, for "post them the same way as before". */
+  postingPattern?: string | null;
 };
+
+/** Appends the user's attached text files to what a specialist reads, so it never has to ask for them. */
+const withDocuments = (ctx: MasterRunContext, text: string) =>
+  ctx.documents?.length ? `${text}${documentLines(ctx.documents).replace('Text files the user attached:', 'Text files the user attached (full contents; use them, never ask the user for them):')}` : text;
 
 const ctxOf = (runContext: unknown) => (runContext as { context: MasterRunContext }).context;
 /** A tool's result for the model; successful actions are counted (see claimsWithoutAction). */
@@ -44,6 +56,20 @@ const report = (ctx: MasterRunContext, r: ActionResult) => {
   if (r.ok) ctx.actionsTaken = (ctx.actionsTaken ?? 0) + 1;
   return r.ok ? r.message : `Couldn't do that: ${r.error}`;
 };
+/**
+ * When the model used a task id that doesn't exist: the ids it can use, and what to do instead.
+ * Ids are internal, so it must never ask the user for one.
+ */
+function unknownTaskHelp(ctx: MasterRunContext): string {
+  const tasks = ctx.plans.flatMap((p) => p.tasks.map((t) => `${t.id} [${t.status}] ${t.agentType}: ${t.title}`));
+  return [
+    "Couldn't do that: there's no task with that id. Never ask the user for a task or plan id; they can't see ids.",
+    tasks.length ? `Existing tasks:\n${tasks.slice(0, 30).join('\n')}` : 'There are no existing tasks.',
+    'If the request is new work (for example new videos to post, even "the same way as before"), call create_plan with complete instructions instead.',
+  ].join('\n');
+}
+/** A task tool's result, with guidance when the task id was wrong. */
+const reportTask = (ctx: MasterRunContext, r: ActionResult) => (!r.ok && r.error === 'No task with that id.' ? unknownTaskHelp(ctx) : report(ctx, r));
 /** Plan ids the model may act on: plans it can see, or that it created during this reply. */
 const knownPlan = (ctx: MasterRunContext, planId: string) => ctx.createdPlans.includes(planId) || ctx.plans.some((p) => p.id === planId);
 
@@ -101,7 +127,7 @@ const createPlanTool = tool({
         key: t.key,
         agentType: t.agent,
         title: t.title,
-        instructions: t.instructions,
+        instructions: withDocuments(ctx, t.instructions),
         dependsOn: t.depends_on,
         runAt,
         repeat: t.repeat ? { every: t.repeat.every, unit: t.repeat.unit, until, count: t.repeat.count } : null,
@@ -150,7 +176,7 @@ const answerTool = tool({
   name: 'answer_agent_question',
   description: "Pass the user's answer to a specialist that is waiting on a question (a task with status needs_input). The plan then continues.",
   parameters: z.object({ task_id: z.string(), answer: z.string().describe("The user's answer, in full.") }),
-  execute: async ({ task_id, answer }, runContext) => report(ctxOf(runContext), await answerQuestion(ctxOf(runContext).uid, task_id, answer)),
+  execute: async ({ task_id, answer }, runContext) => reportTask(ctxOf(runContext), await answerQuestion(ctxOf(runContext).uid, task_id, withDocuments(ctxOf(runContext), answer))),
 });
 
 const addInfoTool = tool({
@@ -162,14 +188,14 @@ const addInfoTool = tool({
     info: z.string().describe("The user's information, complete and self-contained (the agent can't see this chat)."),
     browsing: z.enum(BROWSING_MODES).nullable().describe('Set only if the user changed whether the agent should use the web for this task; otherwise null.'),
   }),
-  execute: async ({ task_id, info, browsing }, runContext) => report(ctxOf(runContext), await addTaskInfo(ctxOf(runContext).uid, task_id, info, browsing)),
+  execute: async ({ task_id, info, browsing }, runContext) => reportTask(ctxOf(runContext), await addTaskInfo(ctxOf(runContext).uid, task_id, withDocuments(ctxOf(runContext), info), browsing)),
 });
 
 const rerunTool = tool({
   name: 'rerun_task',
   description: "Redo a finished or failed task, with the user's feedback if they gave any. Finished tasks that built on it run again too.",
   parameters: z.object({ task_id: z.string(), feedback: z.string().nullable().describe("What to change, or null for a plain retry.") }),
-  execute: async ({ task_id, feedback }, runContext) => report(ctxOf(runContext), await rerunTask(ctxOf(runContext).uid, task_id, feedback)),
+  execute: async ({ task_id, feedback }, runContext) => reportTask(ctxOf(runContext), await rerunTask(ctxOf(runContext).uid, task_id, feedback)),
 });
 
 const outputTool = tool({
@@ -178,7 +204,7 @@ const outputTool = tool({
   parameters: z.object({ task_id: z.string() }),
   execute: async ({ task_id }, runContext) => {
     const task = await getTask(ctxOf(runContext).uid, task_id);
-    if (!task) return 'No task with that id.';
+    if (!task) return unknownTaskHelp(ctxOf(runContext));
     return task.output ? `[${task.status}] ${task.title}\n\n${task.output}` : `[${task.status}] ${task.title}: no result yet.`;
   },
 });

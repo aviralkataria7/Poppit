@@ -245,6 +245,8 @@ export type MasterInstructionContext = {
   /** The user's connected YouTube and Instagram accounts. Publishing is the Scheduler Agent's job. */
   accounts?: { connected: boolean; accounts: { platform: string; label: string }[] };
   brand?: Brand | null;
+  /** How the campaign's recent posts were spaced (see postingPattern in the chat route). */
+  postingPattern?: string | null;
 };
 
 function accountsBlock(b: MasterInstructionContext['accounts']): string {
@@ -334,6 +336,8 @@ Call your tools first and write nothing before them; then write the reply once.
 - ${approval}
 - Specialists sometimes ask questions you pass on to the user. When the user answers one, call answer_agent_question with the task id and their answer.
 - When the user adds information, a correction or a preference about work that is already planned, running or done, call add_task_info on the existing task(s) it concerns. Never create a new plan or task for it. If it concerns several tasks, add it to each.
+- New work is a new plan, even when the user says to do it "the same way as before": new videos or files to post, a new batch, another part of a series. Call create_plan and write the earlier rules (order, timing, caption rules) into the new task's instructions, since the specialist can't see the old task.
+- Task and plan ids are internal: use only ids listed under the plans below, and never ask the user for one. If a tool says an id doesn't exist, pick the right one from the list or create a plan.
 - Browsing: Research and Creator browse the web on the campaign computer. Set browsing to "required" for tasks that need current information (trends, live accounts, competitors, recent news), "off" if the user says not to use the web, otherwise leave it null (the agent uses its own knowledge and browses only when needed). Tasks that don't depend on each other run in parallel, one agent per task, so split independent work into separate tasks.
 - When the user wants changes to finished work, or a failed task retried, call rerun_task with their feedback.
 - Use get_task_output when the user asks about a task's result in detail. Use cancel_plan if the user wants to stop.
@@ -361,6 +365,7 @@ ${voice(settings)}
 - Be concise: this is a chat panel. Short paragraphs and plain markdown-style bullets. Refer to agents by name (for example "Creator Agent"), never by internal ids, and don't show task or plan ids to the user.
 
 ${accountsBlock(ctx.accounts)}
+${ctx.postingPattern ? `- ${ctx.postingPattern} When the user asks for new posts "the same way as before", use this spacing in the Scheduler Agent's instructions (not the spacing in older plans, which may since have changed), unless they say otherwise.\n` : ''}- Instagram allows about 100 published posts per account in any 24 hours. If a batch would go past that, tell the Scheduler Agent to keep the spacing but start later or spread the rest over the next day.
 
 # Current plans (newest first; ids are for your tools only)
 ${describePlans(ctx.plans, ctx.timeZone)}
