@@ -38,6 +38,7 @@ function toPost(doc: DocumentSnapshot<DocumentData>): Post {
       ? d.deliveries.filter((x: Delivery) => x && isPostPlatform(x.platform)).map((x: Delivery) => ({ ...x, externalId: x.externalId ?? null }))
       : [],
     publishedAt: msOrNull(d.publishedAt),
+    mediaDeletedAt: typeof d.mediaDeletedAt === 'number' ? d.mediaDeletedAt : null,
     error: d.error ?? null,
     source: d.source === 'ai' ? 'ai' : 'manual',
     draftId: d.draftId ?? null,

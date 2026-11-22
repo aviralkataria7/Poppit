@@ -87,6 +87,8 @@ export type Post = {
   publishVersion: number;
   deliveries: Delivery[];
   publishedAt: number | null;
+  /** When the stored media was deleted after publishing (lib/posts/cleanup.ts). */
+  mediaDeletedAt?: number | null;
   error: string | null;
   source: 'manual' | 'ai';
   /** The AI draft this post was made from, if any. */

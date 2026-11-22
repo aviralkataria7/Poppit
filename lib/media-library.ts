@@ -89,7 +89,8 @@ export async function listLibrary(uid: string, campaignId: string): Promise<Libr
     if (!url || byUrl.has(url) || hidden.has(url)) return;
     byUrl.set(url, { id: `x-${byUrl.size}`, url, usedIn: 0, removable: false, ...item });
   };
-  for (const p of posts) for (const m of p.media) add(m.url, { name: m.name, kind: m.kind === 'video' ? 'video' : 'image', source: m.source, width: m.width, height: m.height, createdAt: p.createdAt });
+  // A published post whose stored media was deleted (lib/posts/cleanup.ts) has nothing left to show.
+  for (const p of posts) if (!p.mediaDeletedAt) for (const m of p.media) add(m.url, { name: m.name, kind: m.kind === 'video' ? 'video' : 'image', source: m.source, width: m.width, height: m.height, createdAt: p.createdAt });
   for (const d of drafts) for (const url of d.imageUrls) add(url, { name: d.title || 'AI image', kind: 'image', source: 'agent', width: null, height: null, createdAt: d.createdAt });
   for (const a of artifacts) if (a.type === 'image' && a.url) add(a.url, { name: a.name, kind: 'image', source: 'agent', width: null, height: null, createdAt: a.createdAt ?? 0 });
 
