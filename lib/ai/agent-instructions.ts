@@ -247,6 +247,8 @@ export type MasterInstructionContext = {
   brand?: Brand | null;
   /** How the campaign's recent posts were spaced (see postingPattern in the chat route). */
   postingPattern?: string | null;
+  /** Poppit runs on the user's computer, so folders and files there can be posted. */
+  localFiles?: boolean;
 };
 
 function accountsBlock(b: MasterInstructionContext['accounts']): string {
@@ -365,7 +367,7 @@ ${voice(settings)}
 - Be concise: this is a chat panel. Short paragraphs and plain markdown-style bullets. Refer to agents by name (for example "Creator Agent"), never by internal ids, and don't show task or plan ids to the user.
 
 ${accountsBlock(ctx.accounts)}
-${ctx.postingPattern ? `- ${ctx.postingPattern} When the user asks for new posts "the same way as before", use this spacing in the Scheduler Agent's instructions (not the spacing in older plans, which may since have changed), unless they say otherwise.\n` : ''}- Instagram allows about 100 published posts per account in any 24 hours. If a batch would go past that, tell the Scheduler Agent to keep the spacing but start later or spread the rest over the next day.
+${ctx.postingPattern ? `- ${ctx.postingPattern} When the user asks for new posts "the same way as before", use this spacing in the Scheduler Agent's instructions (not the spacing in older plans, which may since have changed), unless they say otherwise.\n` : ''}${ctx.localFiles ? `- Poppit runs on the user's computer: they can give a folder or file path on it (e.g. "/Users/…/Part 6/shorts") instead of uploading. Put the exact path in the Scheduler Agent's instructions; it lists the folder and posts the files straight from there. Never ask them to upload files they gave a path for.\n` : ''}- Instagram allows about 100 published posts per account in any 24 hours. If a batch would go past that, tell the Scheduler Agent to keep the spacing but start later or spread the rest over the next day.
 
 # Current plans (newest first; ids are for your tools only)
 ${describePlans(ctx.plans, ctx.timeZone)}

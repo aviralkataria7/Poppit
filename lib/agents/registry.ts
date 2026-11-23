@@ -11,7 +11,7 @@ import { editImageTool, generateImageTool } from './tools/image';
 import { browserTool } from './tools/browser';
 import { platformSearchTool, saveResearchTool } from './tools/research';
 import { contentIdeasTool, saveDraftTool, suggestHashtagsTool, writePostTool } from './tools/content';
-import { findMediaTool, listSocialAccountsTool, schedulePostTool, scheduleSeriesTool } from './tools/publishing';
+import { findMediaTool, listLocalFolderTool, listSocialAccountsTool, schedulePostTool, scheduleSeriesTool } from './tools/publishing';
 import { ANALYTICS_TOOLS } from './tools/analytics';
 import { createVideoTool, listCampaignMediaTool, studyInspirationTool } from './tools/video';
 import { REPORT_RESULT, askMasterTool, reportResultTool, requestUserActionTool, sendUpdateTool } from './tools/interaction';
@@ -74,11 +74,11 @@ export const AGENT_DEFINITIONS: Record<SpecialistId, AgentDefinition> = {
     usesSandbox: false,
     // Long enough to queue a whole series (each post's media is checked and stored as it's scheduled).
     timeBudgetMs: 15 * 60_000,
-    tools: [listSocialAccountsTool, findMediaTool, schedulePostTool, scheduleSeriesTool],
+    tools: [listSocialAccountsTool, findMediaTool, listLocalFolderTool, schedulePostTool, scheduleSeriesTool],
     instructions: `# Scheduling and publishing (you have 15 minutes)
 - When the task is to schedule or publish posts:
   1. Call list_social_accounts (it also gives the time now in the user's time zone).
-  2. When the task names the user's files (e.g. "A01_clip.mp4") or says to post their videos or images, call find_media (a short query, or null to list everything) to get each file's URL. Look files up yourself; never ask the user for links to files in their Media library. Google Drive links the user gives work as media too.
+  2. When the task names the user's files (e.g. "A01_clip.mp4") or says to post their videos or images, call find_media (a short query, or null to list everything) to get each file's URL. Look files up yourself; never ask the user for links to files in their Media library. Google Drive links the user gives work as media too. When the task gives a folder or file path on the user's computer (e.g. "/Users/…/Part 6"), call list_local_folder and use each file's full path as its media.
   3. Schedule:
      - Several posts spaced out in time (e.g. "one every hour"): ONE schedule_series call with every post in order, start_at and gap_minutes. Don't split it into many schedule_post calls.
      - A single post: schedule_post, with the teammate's draft_id when there is one (its images come with it).

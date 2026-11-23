@@ -13,6 +13,7 @@ import { withUserAI } from '@/lib/integrations/ai-keys';
 import { buildMasterInstructions } from './agent-instructions';
 import type { ChatTurn } from './agents';
 import { documentLines, type MessageDocument } from '@/lib/chat-documents';
+import { isLocalRun } from '@/lib/local-media';
 
 // The Master Agent in its chat with the user. It coordinates the team through tools: creating
 // plans (tasks, assignments and dependencies), approving or cancelling them, passing on the
@@ -44,6 +45,8 @@ export type MasterRunContext = {
   documents?: MessageDocument[];
   /** How the campaign's recent posts were spaced, for "post them the same way as before". */
   postingPattern?: string | null;
+  /** Filled in by streamMasterReply: Poppit runs on the user's computer, so files there can be posted. */
+  localFiles?: boolean;
 };
 
 /** Appends the user's attached text files to what a specialist reads, so it never has to ask for them. */
@@ -231,6 +234,7 @@ export async function streamMasterReply(history: ChatTurn[], context: MasterRunC
   // a Scheduler Agent task (which schedules the post and saves it to the Posts page).
   const posting = await getPostingAccounts(context.uid).catch(() => ({ connected: false, accounts: [] }));
   context.accounts = { connected: posting.connected, accounts: posting.accounts.map((a) => ({ platform: a.platform, label: a.label })) };
+  context.localFiles = isLocalRun();
   // The user's own AI keys answer (an error if they haven't connected them).
   const result = await withUserAI(context.uid, () => run(getMaster(), input, {
     stream: true,

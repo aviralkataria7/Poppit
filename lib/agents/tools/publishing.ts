@@ -6,7 +6,9 @@ import { zonedTimeToUtc } from '@/lib/orchestration/repeat';
 import { getAiDraft, listCampaignPosts } from '@/lib/posts/store';
 import { importDriveFile } from '@/lib/drive/import';
 import { driveIdOf } from '@/lib/drive/links';
-import { listDriveFiles } from '@/lib/drive/files';
+import { addDriveFile, listDriveFiles } from '@/lib/drive/files';
+import { driveUrl } from '@/lib/drive/links';
+import { isLocalRun, listLocalFolder, localFile } from '@/lib/local-media';
 import { listLibrary, type LibraryItem } from '@/lib/media-library';
 import { savePost } from '@/lib/posts/service';
 import { DEFAULT_OPTIONS, POST_PLATFORMS, YOUTUBE_PRIVACY, type PostMedia } from '@/lib/posts/types';
@@ -22,8 +24,15 @@ import { ctxOf, type AgentTaskContext } from '../context';
 //   schedule_post          schedule one post (one or more platforms) at a time, or as soon as possible
 //   schedule_series        schedule many posts in one go, evenly spaced (e.g. one Reel every hour)
 //
+//   list_local_folder      the videos and images in a folder on the user's computer (local Poppit only)
+//
 // Media can be a URL, a Media library file name, or a Google Drive link (copied into the library
-// first, since the platforms can't download from Drive).
+// first, since the platforms can't download from Drive). When Poppit runs on the user's computer,
+// it can also be a file on that computer, and Drive videos stay in Drive: both are uploaded to the
+// platform directly at publishing time (lib/social/publish.ts), with no copy in storage.
+
+/** Whether the reference is a path or file:// URL on this computer. */
+const isLocalRef = (ref: string) => /^(file:\/\/|\/|~\/)/.test(ref.trim().replace(/^["']/, ''));
 
 const VIDEO_EXT = /\.(mp4|mov|webm|m4v)(\?|$)/i;
 
@@ -132,7 +141,23 @@ type MediaRef = { url: string; kind: 'image' | 'video' };
 /** A URL, a Media library file name or a Google Drive link → a stored file the platforms can download. */
 async function resolveMedia(ctx: AgentTaskContext, campaignId: string, value: string): Promise<MediaRef | string> {
   const ref = value.trim();
+  if (isLocalRef(ref)) {
+    const file = await localFile(ref);
+    if (file) return { url: file.url, kind: file.kind };
+    return isLocalRun()
+      ? `"${ref}" isn't a video or image in the user's home folder on this computer (check the path; list_local_folder shows a folder's files)`
+      : `"${ref}" is a file on the user's computer, which hosted Poppit can't reach (upload it on the Media page or share it from Google Drive)`;
+  }
   const driveId = driveIdOf(ref);
+  if (driveId && isLocalRun()) {
+    // Running on the user's computer: a Drive video stays in Drive and is uploaded at publishing time.
+    try {
+      const file = await addDriveFile(ctx.uid, campaignId, { fileId: driveId });
+      if (file.kind === 'video') return { url: driveUrl(driveId), kind: 'video' };
+    } catch (error) {
+      return `"${ref}" couldn't be read from Google Drive: ${error instanceof Error ? error.message : 'unknown error'}`;
+    }
+  }
   if (driveId) {
     try {
       const copy = await importDriveFile(ctx.uid, campaignId, driveId);
@@ -242,7 +267,7 @@ const targetsSchema = z
   .array(z.object({ platform: z.enum(POST_PLATFORMS), account_id: z.string().nullable().describe('From list_social_accounts; null when that platform has no connected account.') }))
   .min(1)
   .describe('Where to post: one entry per platform.');
-const mediaDescription = 'Image or video URLs (from find_media or the Creator Agent), Media library file names like "A01_clip.mp4", or Google Drive file links.';
+const mediaDescription = 'Image or video URLs (from find_media or the Creator Agent), Media library file names like "A01_clip.mp4", Google Drive file links, or (when list_local_folder works) full paths of files on the user\'s computer like "/Users/me/Videos/A01_clip.mp4".';
 
 export const schedulePostTool = tool({
   name: 'schedule_post',
@@ -313,14 +338,19 @@ export const scheduleSeriesTool = tool({
 
     // Media already used by a scheduled or published post in this campaign: don't post it twice.
     const existing = await listCampaignPosts(ctx.uid, ctx.campaignId).catch(() => []);
-    const posted = new Set(existing.filter((p) => p.status === 'scheduled' || p.status === 'publishing' || p.status === 'published').flatMap((p) => p.media.map((m) => storedName(m.url))));
+    const live = existing.filter((p) => p.status === 'scheduled' || p.status === 'publishing' || p.status === 'published');
+    const posted = new Set(live.flatMap((p) => p.media.filter((m) => !isLocalRef(m.url)).map((m) => storedName(m.url))));
+    // Files on the computer are matched by their exact path.
+    const postedLocal = new Set(live.flatMap((p) => p.media.filter((m) => isLocalRef(m.url)).map((m) => m.url)));
+    const isPosted = async (ref: string) => (isLocalRef(ref) ? postedLocal.has((await localFile(ref))?.url ?? '') : !driveIdOf(ref) && wantedNames(ref).some((n) => posted.has(n)));
 
     const lines: string[] = [];
     let slot = 0;
     let scheduled = 0;
     for (const [i, post] of args.posts.entries()) {
       const label = `${i + 1}. ${post.title ?? post.media[0]}`;
-      const dup = post.media.find((m) => !driveIdOf(m) && wantedNames(m).some((n) => posted.has(n)));
+      let dup = false;
+      for (const m of post.media) if (await isPosted(m)) dup = true;
       if (dup) {
         lines.push(`${label}: skipped, already scheduled or published in this campaign.`);
         continue;
@@ -340,9 +370,26 @@ export const scheduleSeriesTool = tool({
       if (r.ok) {
         slot++;
         scheduled++;
-        for (const m of post.media) for (const n of wantedNames(m)) posted.add(n);
+        for (const m of post.media) {
+          if (isLocalRef(m)) postedLocal.add((await localFile(m))?.url ?? m);
+          else for (const n of wantedNames(m)) posted.add(n);
+        }
       }
     }
     return `${scheduled} of ${args.posts.length} posts scheduled.\n${lines.join('\n')}`;
+  },
+});
+
+export const listLocalFolderTool = tool({
+  name: 'list_local_folder',
+  description:
+    "List the videos and images in a folder on the user's computer (works only when Poppit runs on that computer), with the full path of each to use as media. Use it when the task gives a folder path like \"/Users/me/Videos/Part 6\".",
+  parameters: z.object({ folder: z.string().describe('The full folder path, e.g. "/Users/me/Videos/Part 6" or "~/Desktop/Reels".') }),
+  execute: async ({ folder }) => {
+    if (!isLocalRun()) return "Poppit isn't running on the user's computer, so it can't open folders there. Ask for the files on the Media page or as Google Drive links.";
+    const files = await listLocalFolder(folder);
+    if (!files) return `"${folder}" isn't a folder in the user's home folder on this computer. Check the path.`;
+    if (!files.length) return `No videos or images in "${folder}".`;
+    return `Files in "${folder}" (use the path as media):\n${files.slice(0, 200).map((f) => `- ${f.kind} "${f.name}" (${Math.round(f.size / 1e6)} MB): ${f.path}`).join('\n')}`;
   },
 });

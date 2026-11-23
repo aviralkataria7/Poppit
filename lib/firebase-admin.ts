@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
+import { getStorage } from 'firebase-admin/storage';
 
 // Server-only Firestore access. Bypasses security rules, so never import this
 // from client components. Credentials come from a service account key.
@@ -26,4 +27,14 @@ export function getAdminDb() {
 
 export function getAdminAuth() {
   return getAuth(getAdminApp());
+}
+
+/** The project's Firebase Storage bucket name, or null when it isn't configured. */
+export const storageBucketName = () => process.env.FIREBASE_STORAGE_BUCKET || process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || null;
+
+/** The project's Firebase Storage bucket (throws when it isn't configured). */
+export function getAdminBucket() {
+  const name = storageBucketName();
+  if (!name) throw new Error('Missing Firebase Storage bucket: set NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET.');
+  return getStorage(getAdminApp()).bucket(name);
 }
