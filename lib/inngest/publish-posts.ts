@@ -2,7 +2,7 @@ import { inngest } from './client';
 import { notify } from '@/lib/notifications';
 import { failPost } from '@/lib/posts/store';
 import { deletePublishedMedia } from '@/lib/posts/cleanup';
-import { POST_PUBLISH_EVENT, claimForPublishing, ensurePublishJobs, outcome, publishTarget, saveDeliveries, type PostPublishData } from '@/lib/posts/publish';
+import { POST_PUBLISH_EVENT, claimForPublishing, ensurePublishJobs, outcome, publishTarget, recoverStuckPosts, saveDeliveries, type PostPublishData } from '@/lib/posts/publish';
 import type { Delivery } from '@/lib/posts/types';
 
 // Publishing scheduled posts to the user's connected YouTube and Instagram accounts.
@@ -83,8 +83,9 @@ export const queueDuePosts = inngest.createFunction(
   { id: 'queue-due-posts', name: 'Queue due posts', concurrency: { limit: 1 } },
   { cron: '*/5 * * * *' },
   async ({ step }) => {
+    const recovered = await step.run('recover-stuck-posts', () => recoverStuckPosts());
     const sent = await step.run('ensure-publish-jobs', () => ensurePublishJobs());
-    return { sent };
+    return { sent, recovered };
   },
 );
 

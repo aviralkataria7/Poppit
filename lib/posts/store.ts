@@ -261,3 +261,36 @@ export async function discardAiDraft(uid: string, draftId: string): Promise<bool
   await ref.update({ status: 'discarded', updatedAt: Timestamp.now() });
   return true;
 }
+
+/** Posts claimed for publishing more than `olderThanMs` ago that never finished (their job died). */
+export async function listStuckPublishingPosts(olderThanMs: number, limit = 50): Promise<Post[]> {
+  const snap = await postsRef().where('status', '==', 'publishing').get();
+  const cutoff = Date.now() - olderThanMs;
+  return snap.docs.map(toPost).filter((p) => p.updatedAt < cutoff).slice(0, limit);
+}
+
+/**
+ * Settles a post whose publishing job died, only if it is still stuck at this version:
+ * back in the queue for now (a new version, so the old job can never finish it), or marked
+ * published / failed with the given deliveries.
+ */
+export async function resolveStuckPost(
+  postId: string,
+  version: number,
+  next: { requeue: true } | { status: 'published' | 'failed'; error: string | null; deliveries: Delivery[] },
+): Promise<Post | null> {
+  const ref = postsRef().doc(postId);
+  const done = await getAdminDb().runTransaction(async (tx) => {
+    const doc = await tx.get(ref);
+    if (!doc.exists || doc.get('status') !== 'publishing' || (doc.get('publishVersion') ?? 0) !== version) return false;
+    const now = Timestamp.now();
+    if ('requeue' in next) {
+      const deliveries = ((doc.get('deliveries') ?? []) as Delivery[]).map((d) => ({ ...d, status: 'scheduled' as const, externalId: null, publicUrl: null, error: null }));
+      tx.update(ref, { status: 'scheduled', publishVersion: version + 1, scheduledAt: now, deliveries, error: null, updatedAt: now });
+    } else {
+      tx.update(ref, { status: next.status, error: next.error, deliveries: next.deliveries, updatedAt: now, ...(next.status === 'published' ? { publishedAt: now } : {}) });
+    }
+    return true;
+  });
+  return done ? toPost(await ref.get()) : null;
+}

@@ -194,6 +194,19 @@ async function instagram(uid: string, post: Post): Promise<DirectResult> {
   return { status: 'published', externalId: published.id, publicUrl: link.permalink ?? null, error: null };
 }
 
+/**
+ * The account's Instagram post with this caption published since `since` (ms), if any: used to
+ * tell whether a publish that was cut off actually went out, so it isn't posted twice.
+ */
+export async function findInstagramPost(uid: string, caption: string, since: number): Promise<{ externalId: string; publicUrl: string | null } | null> {
+  const { token, externalId } = await directToken(uid, 'instagram');
+  const q = new URLSearchParams({ fields: 'id,caption,permalink,timestamp', limit: '15', access_token: token.accessToken, appsecret_proof: appSecretProof(token.accessToken) });
+  const res = await api<{ data?: { id: string; caption?: string; permalink?: string; timestamp?: string }[] }>(await fetch(`${IG}/${externalId}/media?${q}`, { signal: AbortSignal.timeout(20_000) }), 'Instagram media list');
+  const want = caption.trim().slice(0, 2200).replace(/\s+/g, ' ');
+  const hit = (res.data ?? []).find((m) => Date.parse(m.timestamp ?? '') >= since - 5 * 60_000 && (m.caption ?? '').replace(/\s+/g, ' ').trim() === want);
+  return hit ? { externalId: hit.id, publicUrl: hit.permalink ?? null } : null;
+}
+
 /** Publishes the post on one directly connected account. */
 export async function publishDirect(uid: string, post: Post, target: PostTarget): Promise<DirectResult> {
   try {

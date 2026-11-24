@@ -1,7 +1,7 @@
 import 'server-only';
-import { publishDirect } from '@/lib/social/publish';
+import { findInstagramPost, publishDirect } from '@/lib/social/publish';
 import { inngest } from '@/lib/inngest/client';
-import { claimPostForPublishing, getPostForPublishing, listDueScheduledPosts, saveDeliveries } from './store';
+import { claimPostForPublishing, getPostForPublishing, listDueScheduledPosts, listStuckPublishingPosts, resolveStuckPost, saveDeliveries } from './store';
 import type { Delivery, Post, PostPlatform, PostTarget } from './types';
 
 // Publishing posts to the user's directly connected accounts (lib/social/publish.ts).
@@ -9,6 +9,7 @@ import type { Delivery, Post, PostPlatform, PostTarget } from './types';
 //   queuePublish        when a post is scheduled: an Inngest event for its time
 //   publishTarget       at the post's time (Inngest job): publish on one account
 //   ensurePublishJobs   cron safety net: every post due soon has a job
+//   recoverStuckPosts   cron safety net: a post whose publishing job died is settled or retried
 
 export const POST_PUBLISH_EVENT = 'post/publish';
 export type PostPublishData = { uid: string; postId: string; version: number; scheduledAt: number };
@@ -38,6 +39,42 @@ export async function ensurePublishJobs(horizonMs = 15 * 60_000): Promise<number
   });
   await inngest.send(events);
   return events.length;
+}
+
+/** How long a post may stay "publishing" before its job is taken to have died (a Reel takes a few minutes). */
+const STUCK_AFTER_MS = 30 * 60_000;
+
+/**
+ * Posts whose publishing job died (Poppit stopped mid-publish) stay "publishing" forever. For each:
+ * if it actually went out on Instagram, it's marked published with its link; if not, it goes back in
+ * the queue to publish now. YouTube can't be checked the same way, so a post with a YouTube account
+ * is marked failed with a note to check YouTube and retry, rather than risk posting it twice.
+ */
+export async function recoverStuckPosts(): Promise<{ requeued: number; published: number; failed: number }> {
+  const out = { requeued: 0, published: 0, failed: 0 };
+  for (const post of await listStuckPublishingPosts(STUCK_AFTER_MS)) {
+    try {
+      if (post.targets.some((t) => t.platform !== 'instagram')) {
+        const deliveries = post.deliveries.map((d) => ({ ...d, status: 'failed' as const, error: d.error ?? 'Publishing was interrupted (Poppit stopped).' }));
+        if (await resolveStuckPost(post.id, post.publishVersion, { status: 'failed', error: 'Publishing was interrupted (Poppit stopped). Check the account in case it went out, then retry from the Posts page.', deliveries })) out.failed++;
+        continue;
+      }
+      const live = await findInstagramPost(post.ownerId, postText(post), post.updatedAt - STUCK_AFTER_MS);
+      if (live) {
+        const deliveries = post.deliveries.map((d) => ({ ...d, status: 'published' as const, externalId: live.externalId, publicUrl: live.publicUrl, error: null }));
+        if (await resolveStuckPost(post.id, post.publishVersion, { status: 'published', error: null, deliveries })) out.published++;
+        continue;
+      }
+      const requeued = await resolveStuckPost(post.id, post.publishVersion, { requeue: true });
+      if (requeued) {
+        await queuePublish(requeued);
+        out.requeued++;
+      }
+    } catch (error) {
+      console.error(`Recovering stuck post ${post.id} failed:`, error);
+    }
+  }
+  return out;
 }
 
 export async function claimForPublishing(postId: string, version: number): Promise<Post | null> {
