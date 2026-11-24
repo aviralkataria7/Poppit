@@ -3,12 +3,20 @@ import { getAdminDb } from '@/lib/firebase-admin';
 import { deleteStoredFile } from '@/lib/storage/imagekit';
 import { deleteFirebaseFile, firebaseStoragePath } from '@/lib/storage/firebase';
 import { getPostForPublishing, listCampaignAiDrafts, listCampaignPosts } from './store';
+import { mkdir, rename, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { isLocalFileUrl } from '@/lib/local-media-url';
+import { localFile } from '@/lib/local-media';
 
 // Once a post is live on every account it was meant for, its stored media (the video or images
 // Poppit kept on ImageKit or Firebase Storage so the platform could download them) is deleted, so
 // storage doesn't fill up with files that have done their job. That includes the user's own stored
 // file a post's media was copied from. The originals stay where they came from (the user's
 // computer or Google Drive), and the published post on Instagram / YouTube is unaffected.
+//
+// When Poppit runs locally and a post was published straight from a file on the computer, that
+// file is moved to the Trash (not deleted outright, so it can still be put back).
 //
 // A file is kept while anything still needs it: another post that hasn't published yet, or an AI
 // draft that hasn't been posted. Posts with any failed or unfinished account keep their media, so
@@ -43,7 +51,8 @@ export async function deletePublishedMedia(postId: string): Promise<number> {
       ...(isUsersStoredFile(m.originalUrl, post.ownerId, post.campaignId) ? [{ url: m.originalUrl, fileId: null }] : []),
     ])
     .filter((m) => !seen.has(m.url) && !!seen.add(m.url));
-  if (!candidates.length) return 0;
+  const localUrls = [...new Set(post.media.map((m) => m.url).filter((url) => isLocalFileUrl(url)))];
+  if (!candidates.length && !localUrls.length) return 0;
 
   // Still needed by another post that isn't published yet, or by an AI draft not yet posted.
   const [posts, drafts] = await Promise.all([listCampaignPosts(post.ownerId, post.campaignId), listCampaignAiDrafts(post.ownerId, post.campaignId)]);
@@ -68,6 +77,37 @@ export async function deletePublishedMedia(postId: string): Promise<number> {
     // Gone from storage, so gone from the Media library too.
     await Promise.all(records.docs.map((d) => d.ref.update({ hidden: true, deletedAfterPublish: true }))).catch(() => {});
   }
+  deleted += await trashLocalFiles(post.ownerId, post.id, localUrls);
   if (deleted) await getAdminDb().collection('posts').doc(post.id).update({ mediaDeletedAt: Date.now() }).catch(() => {});
   return deleted;
+}
+
+/** Posts that may still publish (so their files must stay). */
+const UNFINISHED = ['draft', 'scheduled', 'publishing', 'failed'];
+
+/** Moves published files on this computer to the Trash, unless another unfinished post uses them. */
+async function trashLocalFiles(uid: string, postId: string, urls: string[]): Promise<number> {
+  if (!urls.length) return 0;
+  const others = await getAdminDb().collection('posts').where('ownerId', '==', uid).where('status', 'in', UNFINISHED).get();
+  const inUse = new Set<string>();
+  for (const d of others.docs) if (d.id !== postId) for (const m of (d.get('media') ?? []) as { url?: string }[]) if (m.url) inUse.add(m.url);
+
+  const trash = path.join(os.homedir(), '.Trash');
+  let moved = 0;
+  for (const url of urls) {
+    if (inUse.has(url)) continue;
+    const file = await localFile(url); // null when not running locally, outside the home folder, or already gone
+    if (!file) continue;
+    try {
+      await mkdir(trash, { recursive: true });
+      const ext = path.extname(file.name);
+      let target = path.join(trash, file.name);
+      for (let i = 2; await stat(target).then(() => true, () => false); i++) target = path.join(trash, `${path.basename(file.name, ext)} ${i}${ext}`);
+      await rename(file.path, target);
+      moved++;
+    } catch (error) {
+      console.error(`Moving published file ${file.path} to the Trash failed:`, error);
+    }
+  }
+  return moved;
 }

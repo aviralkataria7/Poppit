@@ -10,6 +10,7 @@ import type { LibraryItem } from '@/lib/media-library';
 import { card } from '@/components/posts/platforms';
 import { uploadVideo } from '@/components/posts/post-composer';
 import { DriveButton } from '@/components/drive/drive-button';
+import { isLocalFileUrl, localPreviewSrc } from '@/lib/local-media-url';
 
 // The media library: every image and video in the campaign (uploads, AI images, edits and the
 // agents' images). Filter, upload, copy a link, select several and start a post with them.
@@ -214,7 +215,7 @@ export function MediaLibrary({ items }: { items: LibraryItem[] }) {
                       // eslint-disable-next-line @next/next/no-img-element -- ImageKit video thumbnail
                       <img src={poster} alt={item.name} loading="lazy" className="size-full object-cover" />
                     ) : (
-                      <video src={videoPreviewSrc(item.url)} muted playsInline preload="metadata" className="size-full object-cover" />
+                      <video src={isLocalFileUrl(item.url) ? `${localPreviewSrc(item.url)}#t=0.5` : videoPreviewSrc(item.url)} muted playsInline preload="metadata" className="size-full object-cover" />
                     )
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element -- ImageKit URL, resized by ImageKit
@@ -242,7 +243,7 @@ export function MediaLibrary({ items }: { items: LibraryItem[] }) {
                   <button type="button" onClick={() => copy(item.url)} aria-label="Copy link" className="flex size-7 items-center justify-center rounded-lg text-[#20212A]/40 hover:bg-[#F4F2F9] hover:text-[#20212A]">
                     {copied === item.url ? <Check className="size-3.5 text-[#1FA97A]" /> : <Copy className="size-3.5" />}
                   </button>
-                  <a href={item.url} target="_blank" rel="noopener noreferrer" aria-label="Open full size" className="flex size-7 items-center justify-center rounded-lg text-[#20212A]/40 hover:bg-[#F4F2F9] hover:text-[#20212A]">
+                  <a href={isLocalFileUrl(item.url) ? localPreviewSrc(item.url) : item.url} target="_blank" rel="noopener noreferrer" aria-label="Open full size" className="flex size-7 items-center justify-center rounded-lg text-[#20212A]/40 hover:bg-[#F4F2F9] hover:text-[#20212A]">
                     <ExternalLink className="size-3.5" />
                   </a>
                   {item.removable && (
