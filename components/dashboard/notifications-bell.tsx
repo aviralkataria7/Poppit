@@ -46,13 +46,22 @@ export function NotificationsBell() {
     setLoaded(true);
   }, []);
 
+  // In the background only the unread count is checked (one read); the list loads when the bell opens.
+  // Reloading the whole list every 30 seconds used up Firestore's free daily reads on its own.
+  const loadCount = useCallback(async () => {
+    const res = await fetch('/api/notifications?count=1', { cache: 'no-store' }).catch(() => null);
+    if (!res?.ok) return;
+    const data = await res.json().catch(() => null);
+    if (typeof data?.unread === 'number') setUnread(data.unread);
+  }, []);
+
   useEffect(() => {
     load();
-    const timer = setInterval(() => document.visibilityState === 'visible' && load(), 30_000);
-    const onVisible = () => document.visibilityState === 'visible' && load();
+    const timer = setInterval(() => document.visibilityState === 'visible' && loadCount(), 60_000);
+    const onVisible = () => document.visibilityState === 'visible' && loadCount();
     document.addEventListener('visibilitychange', onVisible);
     return () => (clearInterval(timer), document.removeEventListener('visibilitychange', onVisible));
-  }, [load]);
+  }, [load, loadCount]);
 
   const markRead = async (body: object) => {
     await fetch('/api/notifications', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);

@@ -13,6 +13,7 @@ import { downloadDriveFile } from '@/lib/drive/files';
 import { isLocalRun, localFile } from '@/lib/local-media';
 import { isLocalFileUrl } from '@/lib/local-media-url';
 import { uploadTemporaryFile } from '@/lib/storage/firebase';
+import { tunnelFile } from './tunnel';
 import { isVideo, type Post, type PostTarget } from '@/lib/posts/types';
 import { GRAPH, appSecretProof } from './oauth';
 import { directToken, platformOfDirectId } from './store';
@@ -110,6 +111,23 @@ async function prepareVideo(uid: string, url: string): Promise<{ file: string; t
  */
 const uploadsDirectly = (url: string) => isLocalFileUrl(url) || isDriveUrl(url);
 
+/**
+ * A short-lived public link to the prepared video, for Instagram to download: Firebase Storage, or,
+ * when Storage refuses the upload (it needs the paid plan) and Poppit runs on the user's computer,
+ * a Cloudflare quick tunnel straight to the file. `remove` takes the link down afterwards.
+ */
+async function temporaryVideoLink(uid: string, postId: string, file: string, type: string): Promise<{ url: string; remove: () => Promise<void> }> {
+  // PUBLISH_VIA_TUNNEL=1 skips Firebase Storage altogether (e.g. on the free plan, where it's unavailable).
+  if (process.env.PUBLISH_VIA_TUNNEL === '1' && isLocalRun()) return tunnelFile(file, type);
+  try {
+    return await uploadTemporaryFile(file, `poppit/${uid}/publishing/${postId}-${Date.now()}.mp4`, type);
+  } catch (error) {
+    if (!isLocalRun()) throw error;
+    console.warn('Firebase Storage refused the video, serving it through a Cloudflare tunnel instead:', error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 160) : error);
+    return tunnelFile(file, type);
+  }
+}
+
 async function youtube(uid: string, post: Post): Promise<DirectResult> {
   const video = post.media.find(isVideo);
   if (!video) return fail('YouTube needs a video.');
@@ -159,17 +177,33 @@ async function instagram(uid: string, post: Post): Promise<DirectResult> {
   const caption = text(post).slice(0, 2200);
   let containerId: string;
   let cleanup: (() => Promise<void>) | null = null;
+  let retryContainer: (() => Promise<string>) | null = null;
   if (post.media.length === 1 && isVideo(post.media[0]) && uploadsDirectly(post.media[0].url)) {
-    // Instagram only takes a link it can download: put the prepared video on Firebase Storage just
-    // for this publish, and delete it as soon as the Reel is out (or has failed).
+    // Instagram only takes a link it can download: give it a temporary link to the prepared video, and
+    // take the link and the prepared file away as soon as the Reel is out (or has failed). The file
+    // stays until then: a tunnel link serves it straight from this computer while Instagram downloads.
     const prepared = await prepareVideo(uid, post.media[0].url);
-    try {
-      const temp = await uploadTemporaryFile(prepared.file, `poppit/${uid}/publishing/${post.id}-${Date.now()}.mp4`, prepared.type);
-      cleanup = temp.remove;
-      containerId = await create({ media_type: 'REELS', video_url: temp.url, caption });
-    } finally {
+    let temp: { url: string; remove: () => Promise<void> } | null = null;
+    const finish = async () => {
+      await temp?.remove();
       await prepared.done();
+    };
+    try {
+      temp = await temporaryVideoLink(uid, post.id, prepared.file, prepared.type);
+      containerId = await create({ media_type: 'REELS', video_url: temp.url, caption });
+    } catch (error) {
+      await finish();
+      throw error;
     }
+    cleanup = finish;
+    // Sometimes Instagram can't download the video through the tunnel (error 2207077, "Media upload
+    // has failed"). Nothing was posted then, so it's safe to try once more through a fresh tunnel.
+    retryContainer = async () => {
+      await temp?.remove();
+      temp = null;
+      temp = await temporaryVideoLink(uid, post.id, prepared.file, prepared.type);
+      return create({ media_type: 'REELS', video_url: temp.url, caption });
+    };
   } else if (post.media.length === 1 && isVideo(post.media[0])) {
     containerId = await create({ media_type: 'REELS', video_url: originalVideo(post.media[0].url), caption });
   } else if (post.media.length === 1) {
@@ -185,7 +219,14 @@ async function instagram(uid: string, post: Post): Promise<DirectResult> {
   }
   let published: { id: string };
   try {
-    await waitReady(containerId);
+    try {
+      await waitReady(containerId);
+    } catch (error) {
+      if (!retryContainer || !(error instanceof Error) || !error.message.startsWith('Instagram couldn’t process')) throw error;
+      console.warn(`Instagram couldn't process post ${post.id}, trying once more through a new tunnel:`, error.message);
+      containerId = await retryContainer();
+      await waitReady(containerId);
+    }
     published = await api<{ id: string }>(await fetch(`${IG}/${externalId}/media_publish?${q({ creation_id: containerId })}`, { method: 'POST', signal: AbortSignal.timeout(60_000) }), 'Instagram publish');
   } finally {
     await cleanup?.();

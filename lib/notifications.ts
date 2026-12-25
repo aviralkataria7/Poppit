@@ -29,6 +29,11 @@ export async function notify(uid: string, n: { kind: NotificationKind; title: st
   }
 }
 
+/** Just the unread count: one read (a count query), cheap enough to poll. */
+export async function countUnreadNotifications(uid: string): Promise<number> {
+  return (await ref(uid).where('read', '==', false).count().get()).data().count;
+}
+
 export async function listNotifications(uid: string, limit = 30): Promise<{ items: Notification[]; unread: number }> {
   const [snap, unread] = await Promise.all([ref(uid).orderBy('createdAt', 'desc').limit(limit).get(), ref(uid).where('read', '==', false).count().get()]);
   return {

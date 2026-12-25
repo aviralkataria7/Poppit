@@ -1,7 +1,8 @@
 import 'server-only';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { Timestamp, type DocumentData, type DocumentReference, type DocumentSnapshot, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldPath, Timestamp, type DocumentData, type DocumentReference, type DocumentSnapshot, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebase-admin';
+import { liveDocs } from '@/lib/firestore-live';
 import { DEFAULT_SETTINGS, type AgentSettings } from '@/lib/agent-settings';
 import type { ValidTaskDraft } from './plan-graph';
 import { nextRunAfter } from './repeat';
@@ -353,34 +354,39 @@ export async function savePlanSummary(uid: string, planId: string, summary: stri
   await plansRef(uid).doc(planId).update({ summary, summarizing: false, updatedAt: Timestamp.now() });
 }
 
-/** The user's most recent plans with their tasks, runs and activity, newest first. */
-/** The latest plans with their tasks. With `campaignId`, only that campaign's (sorted in memory: no index needed). */
-export async function listRecentPlans(uid: string, limit = 10, campaignId?: string | null): Promise<PlanWithTasks[]> {
+/**
+ * The latest plans with their tasks. With `campaignId`, only that campaign's (sorted in memory: no
+ * index needed). With `live`, the results come from listeners (lib/firestore-live.ts): for the
+ * task board's poll, which would otherwise re-read every task, run and event every few seconds.
+ */
+export async function listRecentPlans(uid: string, limit = 10, campaignId?: string | null, { live = false } = {}): Promise<PlanWithTasks[]> {
+  const docs = (key: string, query: Query) => (live ? liveDocs(`${uid}/${key}`, query) : query.get().then((s) => s.docs));
   const plans = campaignId
-    ? (await plansRef(uid).where('campaignId', '==', campaignId).get()).docs
+    ? (await docs(`plans:${campaignId}`, plansRef(uid).where('campaignId', '==', campaignId)))
         .map(toPlan)
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, limit)
-    : (await plansRef(uid).orderBy('createdAt', 'desc').limit(limit).get()).docs.map(toPlan);
+    : (await docs(`plans:latest:${limit}`, plansRef(uid).orderBy('createdAt', 'desc').limit(limit))).map(toPlan);
   if (plans.length === 0) return [];
 
   // `in` queries take up to 30 values; `limit` is capped well below that. Sorted in memory, so
   // no composite indexes are needed.
   const ids = plans.map((p) => p.id);
-  const [taskSnap, runSnap, eventSnap, artifactSnap, draftSnap, researchSnap] = await Promise.all([
-    tasksRef(uid).where('planId', 'in', ids).get(),
-    runsRef(uid).where('planId', 'in', ids).get(),
-    eventsRef(uid).where('planId', 'in', ids).get(),
-    artifactsRef(uid).where('planId', 'in', ids).get(),
-    draftsRef(uid).where('planId', 'in', ids).get(),
-    researchRef(uid).where('planId', 'in', ids).get(),
+  const inPlans = ids.join(',');
+  const [taskDocs, runDocs, eventDocs, artifactDocs, draftDocs, researchDocs] = await Promise.all([
+    docs(`tasks:${inPlans}`, tasksRef(uid).where('planId', 'in', ids)),
+    docs(`runs:${inPlans}`, runsRef(uid).where('planId', 'in', ids)),
+    docs(`events:${inPlans}`, eventsRef(uid).where('planId', 'in', ids)),
+    docs(`artifacts:${inPlans}`, artifactsRef(uid).where('planId', 'in', ids)),
+    docs(`drafts:${inPlans}`, draftsRef(uid).where('planId', 'in', ids)),
+    docs(`research:${inPlans}`, researchRef(uid).where('planId', 'in', ids)),
   ]);
-  const drafts = draftSnap.docs.map(toDraft).filter((d) => d.status !== 'discarded').sort((a, b) => a.createdAt - b.createdAt);
-  const research = researchSnap.docs.map(toResearch).sort((a, b) => a.createdAt - b.createdAt);
-  const artifacts = artifactSnap.docs.map(toArtifact).sort((a, b) => a.createdAt - b.createdAt);
-  const tasks = taskSnap.docs.map(toTask).sort((a, b) => a.order - b.order);
-  const runs = runSnap.docs.map(toRun).sort((a, b) => b.startedAt - a.startedAt);
-  const events = eventSnap.docs.map(toEvent).sort((a, b) => a.createdAt - b.createdAt);
+  const drafts = draftDocs.map(toDraft).filter((d) => d.status !== 'discarded').sort((a, b) => a.createdAt - b.createdAt);
+  const research = researchDocs.map(toResearch).sort((a, b) => a.createdAt - b.createdAt);
+  const artifacts = artifactDocs.map(toArtifact).sort((a, b) => a.createdAt - b.createdAt);
+  const tasks = taskDocs.map(toTask).sort((a, b) => a.order - b.order);
+  const runs = runDocs.map(toRun).sort((a, b) => b.startedAt - a.startedAt);
+  const events = eventDocs.map(toEvent).sort((a, b) => a.createdAt - b.createdAt);
   return plans.map((p) => ({
     ...p,
     tasks: tasks.filter((t) => t.planId === p.id),
@@ -818,8 +824,16 @@ export async function saveArtifacts(
   return ids;
 }
 
-export async function getArtifacts(uid: string, ids: string[]): Promise<Artifact[]> {
+export async function getArtifacts(uid: string, ids: string[], { live = false } = {}): Promise<Artifact[]> {
   if (ids.length === 0) return [];
+  if (live) {
+    // `in` takes up to 30 values; each sorted group of ids gets its own listener.
+    const sorted = [...new Set(ids)].sort();
+    const groups = Array.from({ length: Math.ceil(sorted.length / 30) }, (_, i) => sorted.slice(i * 30, i * 30 + 30));
+    const found = await Promise.all(groups.map((g) => liveDocs(`${uid}/artifacts-by-id:${g.join(',')}`, artifactsRef(uid).where(FieldPath.documentId(), 'in', g))));
+    const byId = new Map(found.flat().map((d) => [d.id, d]));
+    return ids.flatMap((id) => (byId.has(id) ? [toArtifact(byId.get(id)!)] : []));
+  }
   const snaps = await db().getAll(...ids.map((id) => artifactsRef(uid).doc(id)));
   return snaps.filter((s) => s.exists).map(toArtifact);
 }
@@ -831,9 +845,11 @@ export async function listCampaignArtifacts(uid: string, campaignId: string): Pr
 }
 
 /** A campaign's tasks (all plans), for the live agent status. */
-export async function listCampaignTasks(uid: string, campaignId: string): Promise<Task[]> {
-  const snap = await tasksRef(uid).where('campaignId', '==', campaignId).get();
-  return snap.docs.map(toTask);
+/** Every task of a campaign. With `live`, from a listener (for the agent status poll). */
+export async function listCampaignTasks(uid: string, campaignId: string, { live = false } = {}): Promise<Task[]> {
+  const query = tasksRef(uid).where('campaignId', '==', campaignId);
+  const docs = live ? await liveDocs(`${uid}/campaign-tasks:${campaignId}`, query) : (await query.get()).docs;
+  return docs.map(toTask);
 }
 
 // ---------- drafts and research ----------

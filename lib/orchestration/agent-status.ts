@@ -1,12 +1,13 @@
 import 'server-only';
-import type { Timestamp } from 'firebase-admin/firestore';
+import { FieldPath, type Timestamp } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebase-admin';
+import { liveDocs } from '@/lib/firestore-live';
 import { browserProvider } from '@/lib/sandbox/computer';
 import { localChromeVisible } from '@/lib/sandbox/local-chrome';
 import { getArtifacts, listCampaignTasks } from './store';
 import { SPECIALIST_IDS, type AgentStatus, type CampaignAgentStatus, type SandboxState, type SpecialistId, type Task } from './types';
 
-// The live status of each agent in a campaign, computed from Firestore on every request. This is
+// The live status of each agent in a campaign, computed on every request from live Firestore data. This is
 // the single source for the office, the roster, the status popovers and the Computer tab, so the
 // UI never shows a stale or made-up status.
 //
@@ -34,12 +35,14 @@ function pickTask(tasks: Task[]): Task | null {
 
 /** Returns null if the campaign doesn't exist or isn't this user's. */
 export async function getCampaignAgentStatus(uid: string, campaignId: string): Promise<CampaignAgentStatus | null> {
-  const campaign = await getAdminDb().collection('campaigns').doc(campaignId).get();
-  if (!campaign.exists || campaign.get('ownerId') !== uid) return null;
+  // Polled every few seconds while an agent works, so the campaign, its tasks and their artifacts
+  // all come from listeners (lib/firestore-live.ts) instead of being re-read on every request.
+  const [campaign] = await liveDocs(`campaign:${campaignId}`, getAdminDb().collection('campaigns').where(FieldPath.documentId(), '==', campaignId));
+  if (!campaign || campaign.get('ownerId') !== uid) return null;
 
-  const tasks = await listCampaignTasks(uid, campaignId);
+  const tasks = await listCampaignTasks(uid, campaignId, { live: true });
   const picked = new Map<SpecialistId, Task | null>(SPECIALIST_IDS.map((id) => [id, pickTask(tasks.filter((t) => t.agentType === id))]));
-  const artifacts = await getArtifacts(uid, [...picked.values()].flatMap((t) => (t && (t.status === 'done' || t.status === 'pending') ? t.artifactIds : [])));
+  const artifacts = await getArtifacts(uid, [...picked.values()].flatMap((t) => (t && (t.status === 'done' || t.status === 'pending') ? t.artifactIds : [])), { live: true });
 
   const lock = campaign.get('sandbox.lock') as { kind: 'agent' | 'user'; agentType: SpecialistId | null; expiresAt: Timestamp } | null | undefined;
   const liveLock = lock && lock.expiresAt.toMillis() > Date.now() ? lock : null;

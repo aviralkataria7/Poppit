@@ -9,7 +9,7 @@ import type { AgentStatus, CampaignAgentStatus, SpecialistId } from '@/lib/orche
 // user, slower otherwise, and refreshes when the tab comes back into view.
 
 const POLL_ACTIVE_MS = 3000;
-const POLL_IDLE_MS = 15_000;
+const POLL_IDLE_MS = 60_000;
 
 const ACTIVE: AgentStatus['status'][] = ['queued', 'running', 'waiting_for_user'];
 

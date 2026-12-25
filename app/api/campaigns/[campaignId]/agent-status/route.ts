@@ -3,7 +3,7 @@ import { getCampaignAgentStatus } from '@/lib/orchestration/agent-status';
 
 // GET /api/campaigns/:campaignId/agent-status — every agent's live status in the campaign (task,
 // current step, timing, what it's waiting for, artifacts) and the campaign computer's state.
-// Read from Firestore on every request; polled by the office, roster and popovers.
+// Served from Firestore listeners (lib/firestore-live.ts); polled by the office, roster and popovers.
 
 export const runtime = 'nodejs';
 

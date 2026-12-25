@@ -27,14 +27,21 @@ const STATUS: Record<PostStatus, { label: string; className: string }> = {
 };
 
 const noSubscribe = () => () => {};
-/** A date in the viewer's own time zone (empty on the server, which doesn't know it). */
+const WHEN_FORMAT: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+/** A date in the viewer's own time zone (in the post's zone until the browser takes over). */
 function When({ ms, zone }: { ms: number; zone: string | null }) {
   const text = useSyncExternalStore(
     noSubscribe,
-    () => new Date(ms).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+    () => new Date(ms).toLocaleString(undefined, WHEN_FORMAT),
+    // On the server, show it in the post's own zone so the card is never blank while the page loads.
+    () => new Date(ms).toLocaleString('en-GB', { ...WHEN_FORMAT, timeZone: zone ?? undefined }),
+  );
+  // Only note the zone when it really gives a different clock time (Asia/Kolkata and Asia/Calcutta are the same).
+  const zoneNote = useSyncExternalStore(
+    noSubscribe,
+    () => (zone && new Date(ms).toLocaleString('en-GB', { ...WHEN_FORMAT, timeZone: zone }) !== new Date(ms).toLocaleString('en-GB', WHEN_FORMAT) ? ` · set in ${zone}` : ''),
     () => '',
   );
-  const zoneNote = useSyncExternalStore(noSubscribe, () => (zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? ` · set in ${zone}` : ''), () => '');
   return (
     <time dateTime={new Date(ms).toISOString()}>
       {text}
@@ -54,7 +61,8 @@ export function PostsView({ posts, drafts }: { posts: Post[]; drafts: AiDraft[] 
   const publishing = posts.some((p) => p.status === 'publishing');
   useEffect(() => {
     if (!publishing) return;
-    const timer = setInterval(() => router.refresh(), 15_000);
+    // Once a minute: each refresh re-reads every post of the campaign from Firestore.
+    const timer = setInterval(() => document.visibilityState === 'visible' && router.refresh(), 60_000);
     return () => clearInterval(timer);
   }, [publishing, router]);
 

@@ -15,7 +15,7 @@ export async function GET() {
 
   try {
     const campaign = await getActiveCampaign(user.uid);
-    const plans = await listRecentPlans(user.uid, PLANS_SHOWN, campaign?.id ?? null);
+    const plans = await listRecentPlans(user.uid, PLANS_SHOWN, campaign?.id ?? null, { live: true });
     return Response.json({ plans }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('Loading plans failed:', error);

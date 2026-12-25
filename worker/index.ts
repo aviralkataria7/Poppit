@@ -34,7 +34,7 @@ async function main() {
   // Tasks queued while no worker (or no Inngest dev server) was running never got their event
   // through: send them again now, and keep checking every minute, so a task never stays stuck in
   // "Up next" after the dev server or worker restarts. Safe: a run can only start once.
-  const heal = async (olderThanMs: number) => {
+  const heal = async (olderThanMs: number, checkPosts: boolean) => {
     try {
       const resent = await resendQueuedTasks({ olderThanMs });
       if (resent) console.log(`Re-sent ${resent} waiting task${resent === 1 ? '' : 's'} to Inngest.`);
@@ -43,7 +43,10 @@ async function main() {
     }
     // Local Chrome browsers idle for a few minutes are closed (their logins are kept).
     await sleepIdleComputers().catch((error) => console.error('Closing idle browsers failed:', error instanceof Error ? error.message : error));
-    // Scheduled posts due soon (or overdue) get their publish job, in case it was lost.
+    // Scheduled posts due soon (or overdue) get their publish job, in case it was lost. Only at
+    // startup: it reads every scheduled post, so running it each minute used up Firestore's daily
+    // read quota. The 5-minute cron (lib/inngest/publish-posts.ts) does the same check after that.
+    if (!checkPosts) return;
     try {
       const posts = await ensurePublishJobs();
       if (posts) console.log(`Made sure ${posts} scheduled post${posts === 1 ? ' has' : 's have'} a publish job.`);
@@ -51,8 +54,8 @@ async function main() {
       console.error('Queuing scheduled posts failed:', error instanceof Error ? error.message : error);
     }
   };
-  await heal(0);
-  const timer = setInterval(() => void heal(90_000), 60_000);
+  await heal(0, true);
+  const timer = setInterval(() => void heal(90_000, false), 60_000);
   timer.unref();
   await connection.closed;
   console.log('Agent worker disconnected.');
