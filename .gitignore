@@ -41,3 +41,6 @@ next-env.d.ts
 
 # Offices no longer in use (moved out of public/ and office-studio/)
 archive/
+
+# one-off local scripts
+.tmp-*
